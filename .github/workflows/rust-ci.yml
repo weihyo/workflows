@@ -1,0 +1,87 @@
+name: Rust CI
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        description: JSON array of GitHub-hosted runner labels
+        required: false
+        type: string
+        default: '["ubuntu-24.04", "macos-15", "windows-2025"]'
+      working-directory:
+        description: Relative directory containing the Cargo project and optional scripts/ci.sh
+        required: false
+        type: string
+        default: "."
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    name: Rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.os) }}
+    env:
+      CARGO_TERM_COLOR: always
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - name: Enable Windows longpaths
+        if: runner.os == 'Windows'
+        working-directory: .
+        run: git config --global core.longpaths true
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned toolchain and components
+        run: rustup show active-toolchain
+
+      - name: Cache cargo registry & target
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ inputs.working-directory }}
+          workspaces: ${{ inputs.working-directory }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Format
+        if: runner.os == 'Linux'
+        run: |
+          if [[ -f scripts/ci.sh ]]; then
+            bash scripts/ci.sh fmt
+          else
+            cargo fmt --all -- --check
+          fi
+
+      - name: Lint
+        run: |
+          if [[ -f scripts/ci.sh ]]; then
+            bash scripts/ci.sh lint
+          else
+            cargo clippy --locked --workspace --all-targets -- -D warnings
+          fi
+
+      - name: Docs
+        if: runner.os == 'Linux'
+        run: |
+          if [[ -f scripts/ci.sh ]]; then
+            bash scripts/ci.sh doc
+          else
+            RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
+          fi
+
+      - name: Test
+        run: |
+          if [[ -f scripts/ci.sh ]]; then
+            bash scripts/ci.sh test
+          else
+            cargo test --locked --workspace --no-fail-fast
+          fi

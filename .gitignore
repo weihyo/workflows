@@ -1,0 +1,22 @@
+# OS temporary files.
+.DS_Store
+._*
+.Trash-*/
+.nfs*
+
+# Editor swap and backup files.
+*.swp
+*.swo
+*~
+
+# Manual worktrees placed under the repository root.
+/.worktrees/
+
+# Local environment files.
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# Rust build artifacts for fixture crates.
+target/
