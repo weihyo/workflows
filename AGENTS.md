@@ -15,7 +15,13 @@ Shared read-only GitHub Actions reusable workflows for `weihyo` repositories.
 - Read the affected workflows, fixtures, and `README.md` before editing; keep changes scoped to the request and preserve unrelated edits.
 - Keep workflow definitions, fixture tests, and documentation owning their own facts without duplicating step lists unnecessarily.
 - Keep checks and fixes separate. Review diffs after any hook fix and never auto-stage files.
-- Follow [contribution-flow](.agents/skills/contribution-flow/SKILL.md) for branches, commits, PRs, pre-merge squash-rebase, and merge authorization.
+
+## Contributions
+
+For any change intended for commit, read [contribution-flow](.agents/skills/contribution-flow/SKILL.md) before starting. Keep the [pinned copy](.agents/contribution-flow.lock.json) unchanged between upgrades. Put project rules here.
+
+- Target `main` by default. Write commits and PRs in English. Issues are optional. Use the [PR template](.github/PULL_REQUEST_TEMPLATE.md). No changelog is maintained.
+- Follow the [local checks](#entry-points). Require every [Test workflows](.github/workflows/test.yml) job before merge: lint and both Rust fixture matrices on Linux, macOS and Windows.
 
 ## Project Boundaries
 

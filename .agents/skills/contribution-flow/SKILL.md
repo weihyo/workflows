@@ -1,65 +1,33 @@
 ---
 name: contribution-flow
-description: Repository contribution workflow for weihyo/workflows changes intended for commit. Covers Issue handling, branch setup, verification gates, commit and PR conventions, pre-merge squash-rebase, CI checks, rebase merge authorization, and local cleanup.
+description: Use for repository changes intended for commit, Issue and branch setup, changelogs, verification, commits, pull requests, review fixes, merge decisions and cleanup. Read the project's contribution rules first.
 ---
 
 # Contribution flow
 
-Run commands from the repository root. Follow `AGENTS.md` for workflow and testing rules. Stop at the user's requested stage; implementing a change does not by itself authorize committing, pushing, or merging.
+Read the root `AGENTS.md` of the project receiving the change, even when invoked directly. Follow its contribution policy, applicable directory rules and contributor guide. Run checks from that project, not from a skill installation. The project sets Issue requirements, verification, CI and changelog policy. Its explicit conventions override the defaults below, never the safety constraints.
 
-## Project settings
+## Scope and authority
 
-Maintain these repository-specific settings to match the project configuration; reference `.github/` templates instead of duplicating their checklists:
+- Identify the task, role (author, reviewer or maintainer) and authorized stage. For review only, report findings without modifying the checkout. Implementation does not authorize a commit, push, Issue, PR or merge. Stop at the requested stage. Pause the affected operation if authority, ownership, target or required checks are unclear.
+- Use the rules already in force on the target branch to review and merge a PR changing these rules. Do not let a proposed change grant itself approval or remove its own checks.
+- Before writing, inspect Git status and worktrees. If a coordinator is active, register and verify write scopes and use its assigned branch and worktree. Never switch a managed worktree to the default branch. In a shared checkout agree on one owner for staging, hooks, commits, pushes and the PR. Hand off the owner, Issue and unfinished work explicitly.
+- Preserve unrelated changes. Never stash, reset, clean, move or overwrite someone else's work. Stop Git mutations if branch ownership or staged inputs are unclear.
 
-- **Default branch**: `main`
-- **Language**: `English`
-- **Issue policy**: `optional; no .github/ISSUE_TEMPLATE/ configured`
-- **PR template**: `.github/PULL_REQUEST_TEMPLATE.md`
-- **Local gate**: `hk check --all` (plus `make -C tests/fixtures/rust-script check test` and `cargo` checks in `tests/fixtures/rust-default` when fixture behavior changes)
-- **Required CI checks**: `Test workflows` (`.github/workflows/test.yml`: `lint`, `rust-default`, `rust-script` across Linux, macOS, and Windows)
-- **Merge strategy**: `rebase merge after rebasing onto the latest main and squashing branch commits locally`
-- **Commit convention override**: `inherit the default rules below`
-- **Changelog**: `none`
+## Prepare and verify
 
-## Commit and PR conventions
+1. For an Issue, branch setup, push, PR or review response, read [Pull requests](references/pull-request.md) at the relevant stage. Default to a short lowercase kebab-case branch with no type prefix, prefixed with the Issue number when linked (e.g. `42-keep-unsaved-input`).
+2. Follow project implementation and testing rules. If the project maintains a changelog, use [Changelog](references/changelog.md) before verification. Do not introduce one by default.
+3. Run the complete local checks selected by project policy. Use read-only checks when changes are not allowed. A targeted test is not a substitute. A documentation shortcut is local only. Wait for all included work before combined checks and staging.
+4. Report checks run, failures and gaps. Do not proceed past a failed or unverified gate.
 
-Apply these rules to final branch commits and PR titles (because merges use `--rebase`, the final commits on the branch land directly on `main`):
+## Commit and PR title defaults
 
-- **No `type:` prefix**: Do not use Conventional Commits prefixes (`feat:`, `fix:`, `chore:`, etc.).
-- **Subject**: Write one imperative sentence describing the observable outcome, not the action, with no trailing period. Keep it within about 70 characters in English.
-- **Body**: Explain why the change is needed and any constraints callers or maintainers need to know. Include a body only when the subject cannot convey the motivation or the change is substantial.
-- **Atomicity**: Keep one verifiable goal per final commit, with workflow definitions, fixtures, and docs together.
-- **Trailers**: Never add `Signed-off-by` or fabricate `Co-authored-by` emails.
-- **Branch naming**: Use a short, descriptive lowercase `kebab-case` slug (prefix with `<issue>-` when linked to an Issue).
-- **Body files**: Allocate a separate `mktemp` file for each Issue or PR body, carry its absolute path across shells, delete only that file after successful creation, and retain it on failure for retry.
+- Use English unless specified. Write an imperative subject describing the observable result, about 70 characters or fewer, without a trailing period. Prefer `Keep unsaved input when a save fails` to `fix bug`. No Conventional Commits type prefix. Use an area prefix only to disambiguate a focused change.
+- Include a body only for substantial changes or non-obvious motivation. Use two to five sentences or bullets explaining why and any constraints, not a file list, transcript, discarded approaches or local commands.
+- Keep one independently verifiable, revertible goal per final commit, including tests and docs. Separate unrelated syncs, upgrades and releases. Name the capability adopted in a sync. Keep the existing release format or use `Release vX.Y.Z`.
+- Never add `Signed-off-by` or fabricate co-author addresses. Omit AI attribution unless required. If required, use real runtime metadata for `Assisted-by: <agent> <version> (<provider>/<model>)`.
 
-## 1. Workspace and branch
+When authorized, stage only ready task paths including additions and deletions. Inspect `git diff --cached` and `git status --short`. Reference any linked Issue per policy. Never bypass hooks. Review fixes and rerun checks before restaging.
 
-Inspect Git status before writing or switching branches. When `coord` is active in this checkout, inspect active sessions and follow the coordinator's rules. For an ordinary clean, unoccupied checkout, branch from fresh `main`:
-
-```sh
-git checkout main && git pull --ff-only &&
-  git checkout -b "<kebab-slug>"
-```
-
-## 2. Implement and run the gate
-
-Follow `AGENTS.md` and run `hk check --all` (plus fixture checks when relevant).
-
-## 3. Commit, push, and open the PR
-
-Stage only ready task files, review `git diff --cached`, and commit without bypassing hooks. Push the branch and create the PR with `--base main` using a `mktemp` body file, then delete the temporary body file.
-
-## 4. Review, pre-merge squash-rebase, and CI
-
-Before merging, rebase onto `origin/main`, squash intermediate commits into clean atomic commit(s), rerun local checks, push with `--force-with-lease`, and wait for all jobs in `Test workflows` to pass on the rebased head SHA.
-
-## 5. Merge when authorized and clean up
-
-Merge only on explicit user instruction using:
-
-```sh
-gh pr merge "<pr>" --rebase --match-head-commit "<head-sha>"
-```
-
-After merge, verify `MERGED` at the local tip SHA and `git cherry origin/main <branch>` parity, then switch to `main`, pull `--ff-only`, remove the verified local branch, and prune remotes.
+For review iterations and final branch preparation follow [Pull requests](references/pull-request.md). Only an authorized maintainer may proceed to [Merge and cleanup](references/maintainer.md).
