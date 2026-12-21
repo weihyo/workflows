@@ -1,4 +1,4 @@
-// Repository file checks; requires uv and python3.
+// Repository file checks require uv and python3; workflow checks also use arbitre and ShellCheck.
 amends "hk:/Config.pkl"
 import "hk:/Builtins.pkl"
 
@@ -24,6 +24,15 @@ hooks {
 
 steps {
   ["hk-validate"] = Builtins.hk_validate
+  ["arbitre"] {
+    glob = List(".github/workflows/*.yml", ".github/workflows/*.yaml")
+    check = new CommandSpec {
+      command = new Command {
+        argv = List("arbitre", "--no-online", "--shellcheck", "shellcheck")
+      }
+      effect = "read"
+    }
+  }
   ["unicode-smuggling-guard"] {
     glob = "**/*"
     cache = true

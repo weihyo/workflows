@@ -22,19 +22,22 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install actionlint
+      - name: Install arbitre
         shell: bash
         run: |
           set -euo pipefail
-          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz" -o /tmp/actionlint.tar.gz
-          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  /tmp/actionlint.tar.gz" | sha256sum -c -
-          mkdir -p "${RUNNER_TEMP}/actionlint"
-          tar -xzf /tmp/actionlint.tar.gz -C "${RUNNER_TEMP}/actionlint" actionlint
-          echo "${RUNNER_TEMP}/actionlint" >> "${GITHUB_PATH}"
+          mkdir -p "$RUNNER_TEMP/arbitre"
+          cd "$RUNNER_TEMP/arbitre"
+          curl -fsSL "https://github.com/jdx/arbitre/releases/download/v3.1.0/arbitre_3.1.0_linux_amd64.tar.gz" -o arbitre.tar.gz
+          echo "158fc62366da34cf3461e2b606ca64026c62bbc1c85b2e4b97d31a64ed9a13e9  arbitre.tar.gz" | sha256sum -c -
+          tar -xzf arbitre.tar.gz arbitre
+          echo "$PWD" >> "$GITHUB_PATH"
 
-      - name: Run actionlint
+      - name: Run arbitre
         shell: bash
-        run: actionlint
+        run: |
+          arbitre --version
+          arbitre --no-online --shellcheck shellcheck
 
       - name: Lint fixture shell scripts
         shell: bash
