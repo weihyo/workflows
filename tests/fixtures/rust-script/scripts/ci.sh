@@ -15,6 +15,11 @@ esac
 
 case "${1:-}" in
   fmt)
+    if [[ "$os" == linux && "${GITHUB_ACTIONS:-}" == true ]]; then
+      # The fixture caller requests these tools before the first Rust check.
+      command -v figlet
+      command -v tree
+    fi
     "$CARGO" fmt --all -- --check
     ;;
   lint)

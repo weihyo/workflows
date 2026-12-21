@@ -13,6 +13,16 @@ on:
         required: false
         type: string
         default: "."
+      linux-apt-packages:
+        description: Space-separated apt package names to install on Linux before Rust checks
+        required: false
+        type: string
+        default: ""
+      timeout-minutes:
+        description: Timeout for each runner in the Rust matrix
+        required: false
+        type: number
+        default: 30
 
 permissions:
   contents: read
@@ -21,7 +31,7 @@ jobs:
   rust:
     name: Rust (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: ${{ inputs.timeout-minutes }}
     strategy:
       fail-fast: false
       matrix:
@@ -41,6 +51,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux' && inputs.linux-apt-packages != ''
+        env:
+          APT_PACKAGES: ${{ inputs.linux-apt-packages }}
+        run: |
+          set -euo pipefail
+          read -r -a packages <<< "${APT_PACKAGES//$'\n'/ }"
+          if (( ${#packages[@]} == 0 )); then exit 0; fi
+          for package in "${packages[@]}"; do
+            if [[ ! "$package" =~ ^[a-z0-9][a-z0-9+.-]+$ ]]; then
+              echo "linux-apt-packages accepts only space-separated package names" >&2
+              exit 2
+            fi
+          done
+          sudo apt-get update
+          sudo apt-get install -y --no-remove -- "${packages[@]}"
 
       - name: Install pinned toolchain and components
         run: rustup show active-toolchain

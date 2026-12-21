@@ -56,6 +56,8 @@ jobs:
     uses: ./.github/workflows/rust-ci.yml
     with:
       working-directory: tests/fixtures/rust-script
+      linux-apt-packages: figlet tree
+      timeout-minutes: 10
 
   rust-build:
     needs: lint
