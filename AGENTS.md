@@ -4,7 +4,7 @@ Shared read-only GitHub Actions reusable workflows for `weihyo` repositories.
 
 ## Entry Points
 
-- Environment and tools: repository file checks use `hk` (>= 2.17.0), `uv`, and `python3`; fixture verification uses the pinned Rust toolchain in each fixture's `rust-toolchain.toml` (`1.100.1`).
+- Environment and tools: repository file checks use `hk` (>= 2.17.0), `uv`, and `python3`. For workflow changes, install [arbitre](https://arbitre.jdx.dev/install) and ShellCheck. Use the arbitre version pinned in [test.yml](.github/workflows/test.yml) to match CI. Fixture verification uses the pinned Rust toolchain in each fixture's `rust-toolchain.toml` (`1.100.1`).
 - Workflows: reusable workflows live in `.github/workflows/` (`rust-ci.yml`); self-tests run via `.github/workflows/test.yml`.
 - Fixtures: `tests/fixtures/rust-default/` tests the built-in Cargo defaults without `scripts/ci.sh`; `tests/fixtures/rust-script/` tests the `scripts/ci.sh` hook contract including feature flags and Windows-only regression handling.
 - Local checks: run `hk check --all` for repository file and YAML/TOML/shell executable checks; run `bash -n tests/fixtures/rust-script/scripts/ci.sh` and execute `cargo` / `make check` / `make test` inside fixture directories when modifying workflow commands or fixtures.
@@ -27,4 +27,4 @@ For any change intended for commit, read [contribution-flow](.agents/skills/cont
 
 - **Read-only CI only**: reusable workflows in this repository must require at most `permissions: contents: read` and zero secrets. Release pipelines with write permissions, OIDC tokens, or deploy keys do not belong here.
 - **Pinned actions**: every third-party `uses:` step inside reusable workflows and self-tests must pin a full 40-character commit SHA with a trailing version comment, and `actions/checkout` must set `persist-credentials: false`.
-- **Self-tested before release**: changes to reusable workflows must pass `.github/workflows/test.yml` (`actionlint`, `shellcheck`, and 3-OS fixture runs) before merging to `main` or moving a major tag (`v1`).
+- **Self-tested before release**: changes to reusable workflows must pass `.github/workflows/test.yml` (`arbitre`, `shellcheck`, and 3-OS fixture runs) before merging to `main` or moving a major tag (`v1`).
