@@ -1,0 +1,102 @@
+name: Rust CLI build
+
+on:
+  workflow_call:
+    inputs:
+      package:
+        description: Cargo package name
+        required: true
+        type: string
+      binary:
+        description: Cargo binary name without the Windows extension
+        required: true
+        type: string
+      targets:
+        description: JSON array of runner os and Rust target pairs
+        required: true
+        type: string
+      tag:
+        description: Release tag to compare with the package version
+        required: true
+        type: string
+      tag-prefix:
+        description: Prefix before the package version in the tag
+        type: string
+        default: "v"
+      fat-lto:
+        description: Override the release profile to use fat LTO
+        type: boolean
+        default: false
+      working-directory:
+        description: Relative path to the Cargo project
+        type: string
+        default: "."
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.targets) }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+    env:
+      CARGO_TERM_COLOR: always
+      PACKAGE: ${{ inputs.package }}
+      BINARY: ${{ inputs.binary }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - name: Enable Windows longpaths
+        if: runner.os == 'Windows'
+        working-directory: .
+        run: git config --global core.longpaths true
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify package version and tag
+        env:
+          TAG: ${{ inputs.tag }}
+          PREFIX: ${{ inputs.tag-prefix }}
+        run: |
+          set -euo pipefail
+          rustup show active-toolchain
+          version="$(cargo metadata --locked --no-deps --format-version 1 |
+            jq -er --arg package "$PACKAGE" '.packages[] | select(.name == $package) | .version')"
+          if [[ "$TAG" != "$PREFIX$version" ]]; then
+            printf 'Expected tag %s%s, got %s\n' "$PREFIX" "$version" "$TAG" >&2
+            exit 1
+          fi
+
+      - name: Build and stage binary
+        env:
+          FAT_LTO: ${{ inputs.fat-lto }}
+        run: |
+          set -euo pipefail
+          rustup target add "$TARGET"
+          if [[ "$FAT_LTO" == true ]]; then
+            export CARGO_PROFILE_RELEASE_LTO=fat
+          fi
+          cargo build --release --locked --target "$TARGET" --package "$PACKAGE" --bin "$BINARY" --target-dir target
+          file="$BINARY"
+          if [[ "$TARGET" == *-windows-* ]]; then
+            file="$file.exe"
+          fi
+          mkdir -p "$RUNNER_TEMP/artifacts/$TARGET"
+          cp "target/$TARGET/release/$file" "$RUNNER_TEMP/artifacts/$TARGET/$file"
+
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          if-no-files-found: error
+          name: bin-${{ matrix.target }}
+          path: ${{ runner.temp }}/artifacts/

@@ -56,3 +56,40 @@ jobs:
     uses: ./.github/workflows/rust-ci.yml
     with:
       working-directory: tests/fixtures/rust-script
+
+  rust-build:
+    needs: lint
+    uses: ./.github/workflows/rust-build.yml
+    with:
+      working-directory: tests/fixtures/rust-default
+      package: fixture-default
+      binary: fixture-default
+      tag: v0.1.0
+      fat-lto: true
+      targets: >-
+        [
+          {"os":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu"},
+          {"os":"macos-15","target":"aarch64-apple-darwin"},
+          {"os":"windows-2025","target":"x86_64-pc-windows-msvc"}
+        ]
+
+  verify-artifacts:
+    needs: rust-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bin-*
+          path: binaries
+          merge-multiple: true
+
+      - name: Verify the paths used by release jobs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s binaries/x86_64-pc-windows-msvc/fixture-default.exe
+          test -s binaries/aarch64-apple-darwin/fixture-default
+          linux=binaries/x86_64-unknown-linux-gnu/fixture-default
+          chmod +x "$linux"
+          test "$("$linux")" = 5
