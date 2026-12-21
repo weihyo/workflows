@@ -4,8 +4,8 @@ Shared read-only GitHub Actions reusable workflows for `weihyo` repositories.
 
 ## Entry Points
 
-- Environment and tools: repository file checks use `hk` (>= 2.17.0), `uv`, and `python3`. For workflow changes, install [arbitre](https://arbitre.jdx.dev/install) and ShellCheck. Use the arbitre version pinned in [test.yml](.github/workflows/test.yml) to match CI. Fixture verification uses the pinned Rust toolchain in each fixture's `rust-toolchain.toml` (`1.100.1`).
-- Workflows: reusable workflows live in `.github/workflows/` (`rust-ci.yml`); self-tests run via `.github/workflows/test.yml`.
+- Environment and tools: repository file checks use `hk` (>= 2.17.0), `uv`, and `python3`. For workflow changes, install [arbitre](https://arbitre.jdx.dev/install) and ShellCheck. Use the arbitre version pinned in [actions-lint.yml](.github/workflows/actions-lint.yml) to match CI. Fixture verification uses the pinned Rust toolchain in each fixture's `rust-toolchain.toml` (`1.100.1`).
+- Workflows: reusable workflows live in `.github/workflows/` (`rust-ci.yml`, `rust-build.yml`, `actions-lint.yml`); self-tests run via `.github/workflows/test.yml`.
 - Fixtures: `tests/fixtures/rust-default/` tests the built-in Cargo defaults without `scripts/ci.sh`; `tests/fixtures/rust-script/` tests the `scripts/ci.sh` hook contract including feature flags and Windows-only regression handling.
 - Local checks: run `hk check --all` for repository file and YAML/TOML/shell executable checks; run `bash -n tests/fixtures/rust-script/scripts/ci.sh` and execute `cargo` / `make check` / `make test` inside fixture directories when modifying workflow commands or fixtures.
 - Usage documentation: see [README.md](./README.md).

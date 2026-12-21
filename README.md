@@ -4,6 +4,20 @@ Shared read-only GitHub Actions reusable workflows for `weihyo` repositories.
 
 ## Available workflows
 
+### GitHub Actions lint (`actions-lint.yml`)
+
+Checks the caller's repository with arbitre and ShellCheck on one Ubuntu runner. The job needs only `contents: read` and no secrets. It verifies the arbitre download against a pinned SHA-256 digest and runs `arbitre --no-online --shellcheck shellcheck` at the repository root.
+
+For repositories without Rust CI, add this job to an existing workflow. Replace `COMMIT_SHA` with a reviewed commit from this repository.
+
+```yaml
+jobs:
+  actions-lint:
+    uses: weihyo/workflows/.github/workflows/actions-lint.yml@COMMIT_SHA
+```
+
+For Rust CI, enable `lint-actions` instead of adding a second job. Check existing findings locally before enabling it: a lint failure fails the workflow, including any release that requires it.
+
 ### Rust CI (`rust-ci.yml`)
 
 Runs pinned-toolchain Rust checks and tests across Linux, macOS, and Windows with minimal `contents: read` permissions and `Swatinem/rust-cache` (saved only on `main`).
@@ -28,13 +42,17 @@ concurrency:
 
 jobs:
   ci:
-    uses: weihyo/workflows/.github/workflows/rust-ci.yml@v1
+    # Only this read-only, secret-free call follows compatible v1 updates.
+    uses: weihyo/workflows/.github/workflows/rust-ci.yml@v1 # arbitre ignore=unpinned-uses
+    with:
+      lint-actions: true
 ```
 
 #### Inputs
 
 | Input | Default | Description |
 | --- | --- | --- |
+| `lint-actions` | `false` | Run Actions lint once, independently of the Rust matrix and `working-directory`. |
 | `os` | `'["ubuntu-24.04", "macos-15", "windows-2025"]'` | JSON array of GitHub-hosted runner labels |
 | `working-directory` | `'.'` | Relative path to the Cargo project and optional `scripts/ci.sh` |
 | `linux-apt-packages` | `""` | Space-separated package names, for example `pkg-config libxdo-dev`. Only Linux runners install them, before Rust checks. |
