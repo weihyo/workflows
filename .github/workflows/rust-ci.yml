@@ -3,6 +3,10 @@ name: Rust CI
 on:
   workflow_call:
     inputs:
+      lint-actions:
+        description: Check the caller's GitHub Actions files once from the repository root
+        type: boolean
+        default: false
       os:
         description: JSON array of GitHub-hosted runner labels
         required: false
@@ -28,6 +32,10 @@ permissions:
   contents: read
 
 jobs:
+  actions-lint:
+    if: inputs.lint-actions
+    uses: ./.github/workflows/actions-lint.yml
+
   rust:
     name: Rust (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
