@@ -37,6 +37,10 @@ jobs:
 | --- | --- | --- |
 | `os` | `'["ubuntu-24.04", "macos-15", "windows-2025"]'` | JSON array of GitHub-hosted runner labels |
 | `working-directory` | `'.'` | Relative path to the Cargo project and optional `scripts/ci.sh` |
+| `linux-apt-packages` | `""` | Space-separated package names, for example `pkg-config libxdo-dev`. Only Linux runners install them, before Rust checks. |
+| `timeout-minutes` | `30` | Job timeout in minutes for each runner in the matrix |
+
+Leave `linux-apt-packages` empty to skip apt. Use plain package names from the runner's configured repositories. Options, version constraints and paths fail validation before apt runs.
 
 #### Repository contract (`scripts/ci.sh`)
 
