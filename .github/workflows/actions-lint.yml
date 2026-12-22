@@ -1,4 +1,4 @@
-name: Actions lint
+name: Actions Lint
 
 on:
   workflow_call:

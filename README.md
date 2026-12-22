@@ -4,16 +4,16 @@ Shared read-only GitHub Actions reusable workflows for `weihyo` repositories.
 
 ## Available workflows
 
-### GitHub Actions lint (`actions-lint.yml`)
+### Actions Lint (`actions-lint.yml`)
 
 Checks the caller's repository with arbitre and ShellCheck on one Ubuntu runner. The job needs only `contents: read` and no secrets. It verifies the arbitre download against a pinned SHA-256 digest and runs `arbitre --no-online --shellcheck shellcheck` at the repository root.
 
-For repositories without Rust CI, add this job to an existing workflow. Replace `COMMIT_SHA` with a reviewed commit from this repository.
+For repositories without Rust CI, add this job to an existing workflow with `contents: read`.
 
 ```yaml
 jobs:
   actions-lint:
-    uses: weihyo/workflows/.github/workflows/actions-lint.yml@COMMIT_SHA
+    uses: weihyo/workflows/.github/workflows/actions-lint.yml@v1 # arbitre ignore=unpinned-uses
 ```
 
 For Rust CI, enable `lint-actions` instead of adding a second job. Check existing findings locally before enabling it: a lint failure fails the workflow, including any release that requires it.
@@ -42,7 +42,6 @@ concurrency:
 
 jobs:
   ci:
-    # Only this read-only, secret-free call follows compatible v1 updates.
     uses: weihyo/workflows/.github/workflows/rust-ci.yml@v1 # arbitre ignore=unpinned-uses
     with:
       lint-actions: true
@@ -71,17 +70,19 @@ Repositories that match the standard Cargo commands need no script. When `script
 
 Repositories with custom feature matrices, packaging checks, or OS-specific tests place a `scripts/ci.sh` script implementing four subcommands (`fmt`, `lint`, `doc`, `test`). When `scripts/ci.sh` exists, `rust-ci.yml` invokes `bash scripts/ci.sh <stage>` for each stage using `shell: bash` on all runners, and the repository's `Makefile` forwards matching targets to the same script. See `tests/fixtures/rust-script/` for a complete example.
 
-### Rust CLI build (`rust-build.yml`)
+### Rust Build (`rust-build.yml`)
 
 Builds a locked Cargo binary for each caller-selected runner and target. Each `bin-<target>` artifact contains `<target>/<binary>` (with `.exe` on Windows). Download `bin-*` with `merge-multiple: true` to preserve these directories. The caller owns the tag trigger, CI gate, packaging, signing, and publishing. No secrets or write permissions are needed.
 
-Example job in a tag-triggered workflow with a `check` job. Replace `COMMIT_SHA` with a reviewed commit containing this workflow before use.
+Example job in a tag-triggered workflow with a `check` job:
 
 ```yaml
 jobs:
   build:
     needs: check
-    uses: weihyo/workflows/.github/workflows/rust-build.yml@COMMIT_SHA
+    permissions:
+      contents: read
+    uses: weihyo/workflows/.github/workflows/rust-build.yml@v1 # arbitre ignore=unpinned-uses
     with:
       package: example-cli
       binary: example
@@ -98,5 +99,6 @@ Use a unique target triple per entry. The tag must match `tag-prefix` (default `
 
 ## Versioning
 
-- Moving major tags (such as `@v1`) track compatible updates and runner/action refreshes.
-- Breaking interface changes introduce a new major tag (such as `@v2`).
+All workflows in this repository share one version. Callers use `@v1` to receive compatible changes without editing their workflows. Grant only `contents: read` and pass no secrets. The inline `arbitre` exception applies only to these trusted calls, not to third-party actions. Within this repository, use `./.github/workflows/<file>.yml` to test the same revision.
+
+Release fixes as patches and backward-compatible additions as minors. A change that breaks callers, such as removing a workflow path, making an input mandatory or changing artifact paths, needs a new major. Publish an immutable `vX.Y.Z` tag on the tested commit, then point `vX` at the same commit. Never move an older major to a breaking release.
