@@ -1,4 +1,4 @@
-name: Rust CLI build
+name: Rust Build
 
 on:
   workflow_call:
