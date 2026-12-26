@@ -30,10 +30,10 @@ case "${1:-}" in
     RUSTDOCFLAGS="-D warnings" "$CARGO" doc --locked --no-deps --all-features
     ;;
   test)
-    "$CARGO" test --locked --no-default-features
-    "$CARGO" test --locked --all-features
+    RUST_CI_FIXTURE_MODE=minimal "$CARGO" test --locked --no-default-features
+    RUST_CI_FIXTURE_MODE=all "$CARGO" test --locked --all-features
     if [[ "$os" == windows ]]; then
-      "$CARGO" test --locked --all-features --lib windows_specialized_regression -- --include-ignored
+      RUST_CI_FIXTURE_MODE=all "$CARGO" test --locked --all-features --lib windows_specialized_regression -- --include-ignored
     fi
     ;;
   *)

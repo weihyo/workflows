@@ -18,6 +18,21 @@ mod tests {
     use super::double;
 
     #[test]
+    fn test_hook_selects_the_requested_features() {
+        let mode = std::env::var("RUST_CI_FIXTURE_MODE");
+        // Allow direct cargo test locally, but require the hook on Actions.
+        if mode.is_err() && std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true") {
+            return;
+        }
+        let features = (cfg!(feature = "default"), cfg!(feature = "extra"));
+        std::assert_matches!(
+            (mode.as_deref(), features),
+            (Ok("minimal"), (false, false)) | (Ok("all"), (true, true)),
+            "scripts/ci.sh test must select the requested feature set"
+        );
+    }
+
+    #[test]
     fn doubles_value() {
         assert_eq!(double(4), 8);
     }
