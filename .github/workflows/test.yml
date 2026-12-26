@@ -13,14 +13,28 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  scope:
+    uses: ./.github/workflows/ci-scope.yml
+
   lint:
     name: Lint fixture shell scripts
+    needs: scope
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+
+      - name: Check the default plan and classify fixture histories
+        shell: bash
+        env:
+          SCOPE: ${{ needs.scope.outputs.scope }}
+        run: |
+          set -euo pipefail
+          test "$SCOPE" = full
+          yq -er '.jobs.classify.steps[] | select(.id == "plan") | .run' .github/workflows/ci-scope.yml > "$RUNNER_TEMP/classify.py"
+          python3 tests/test_ci_scope.py "$RUNNER_TEMP/classify.py"
 
       - name: Lint fixture shell scripts
         shell: bash
