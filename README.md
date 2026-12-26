@@ -13,7 +13,7 @@ For repositories without Rust CI, add this job to an existing workflow with `con
 ```yaml
 jobs:
   actions-lint:
-    uses: weihyo/workflows/.github/workflows/actions-lint.yml@v1 # arbitre ignore=unpinned-uses
+    uses: weihyo/workflows/.github/workflows/actions-lint.yml@v1
 ```
 
 For Rust CI, enable `lint-actions` instead of adding a second job. Check existing findings locally before enabling it: a lint failure fails the workflow, including any release that requires it.
@@ -42,7 +42,7 @@ concurrency:
 
 jobs:
   ci:
-    uses: weihyo/workflows/.github/workflows/rust-ci.yml@v1 # arbitre ignore=unpinned-uses
+    uses: weihyo/workflows/.github/workflows/rust-ci.yml@v1
     with:
       lint-actions: true
 ```
@@ -82,7 +82,7 @@ jobs:
     needs: check
     permissions:
       contents: read
-    uses: weihyo/workflows/.github/workflows/rust-build.yml@v1 # arbitre ignore=unpinned-uses
+    uses: weihyo/workflows/.github/workflows/rust-build.yml@v1
     with:
       package: example-cli
       binary: example
@@ -99,6 +99,6 @@ Use a unique target triple per entry. The tag must match `tag-prefix` (default `
 
 ## Versioning
 
-All workflows in this repository share one version. Callers use `@v1` to receive compatible changes without editing their workflows. Grant only `contents: read` and pass no secrets. The inline `arbitre` exception applies only to these trusted calls, not to third-party actions. Within this repository, use `./.github/workflows/<file>.yml` to test the same revision.
+All workflows in this repository share one version. Callers use `@v1` to receive compatible changes without editing their workflows. Grant only `contents: read` and pass no secrets. To lint these examples, merge the `unpinned-uses` exception from [`.github/arbitre.yaml`](.github/arbitre.yaml) into the caller's configuration. It accepts major tags for `actions/*` and reusable workflows in `weihyo/workflows` and `weihyo/homebrew-tap`. Pin other external actions and workflows to full commit SHAs. Within this repository, use `./.github/workflows/<file>.yml` to test the same revision.
 
 Release fixes as patches and backward-compatible additions as minors. A change that breaks callers, such as removing a workflow path, making an input mandatory or changing artifact paths, needs a new major. Publish an immutable `vX.Y.Z` tag on the tested commit, then point `vX` at the same commit. Never move an older major to a breaking release.
