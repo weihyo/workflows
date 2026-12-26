@@ -1,0 +1,81 @@
+name: CI Scope
+
+on:
+  workflow_call:
+    inputs:
+      docs-files:
+        description: Exact repository-relative Markdown paths, one per line. Empty disables the reduced plan.
+        type: string
+        default: ""
+    outputs:
+      scope:
+        description: docs for approved documentation-only PRs, full otherwise
+        value: ${{ jobs.classify.outputs.scope }}
+
+permissions:
+  contents: read
+
+jobs:
+  classify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      scope: ${{ steps.plan.outputs.scope }}
+    steps:
+      - uses: actions/checkout@v7
+        if: github.event_name == 'pull_request' && inputs.docs-files != ''
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Classify the complete pull request
+        id: plan
+        shell: python3 -I {0}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          DOCS_FILES: ${{ inputs.docs-files }}
+        run: |
+          import os
+          import re
+          import subprocess
+
+          def classify():
+              if os.environ["GITHUB_EVENT_NAME"] != "pull_request":
+                  return "full"
+              allowed = {s.encode() for s in os.environ["DOCS_FILES"].splitlines() if s}
+              if not allowed:
+                  return "full"
+              if any(not path.endswith(b".md") for path in allowed):
+                  raise ValueError("docs-files must contain only Markdown paths")
+
+              base, head = os.environ["BASE_SHA"], os.environ["HEAD_SHA"]
+              if not all(re.fullmatch("[0-9a-f]{40}", sha) for sha in (base, head)):
+                  return "full"
+              result = subprocess.run(["git", "merge-base", "--all", base, head],
+                                      stdout=subprocess.PIPE, text=True)
+              if result.returncode == 1:
+                  return "full"
+              result.check_returncode()
+              bases = result.stdout.splitlines()
+              if len(bases) != 1:
+                  return "full"
+
+              # With rename detection off, each raw record is metadata NUL path NUL.
+              diff = subprocess.check_output([
+                  "git", "diff", "--raw", "-z", "--no-renames", "--ignore-submodules=none",
+                  bases[0], head, "--",
+              ])
+              if not diff or not diff.endswith(b"\0"):
+                  return "full"
+              fields = diff[:-1].split(b"\0")
+              for meta, path in zip(fields[::2], fields[1::2], strict=True):
+                  old, new, _, _, status = meta.split()
+                  if path not in allowed or new != b"100644" or old not in (b":000000", b":100644"):
+                      return "full"
+                  if status not in (b"A", b"M"):
+                      return "full"
+              return "docs"
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"scope={classify()}", file=output)

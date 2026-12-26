@@ -18,6 +18,55 @@ jobs:
 
 For Rust CI, enable `lint-actions` instead of adding a second job. Check existing findings locally before enabling it: a lint failure fails the workflow, including any release that requires it.
 
+### CI Scope (`ci-scope.yml`)
+
+Use [CI Scope](.github/workflows/ci-scope.yml) to select a test matrix before reserving runners. It needs only `contents: read` and no secrets. The optional `docs-files` input lists exact, case-sensitive, repository-relative Markdown paths, one per line. Do not list build inputs, test fixtures or shipped content. Globs are not expanded.
+
+The `scope` output is `docs` only for a nonempty `pull_request` diff that adds or edits ordinary non-executable files on the list. The comparison uses the event's base and head commits and their unique merge base. Deletions, renames from other paths, type changes, ambiguous history, an empty list and non-PR events (including release tags) select `full`. Checkout or Git failures fail the job.
+
+For example, after the workflow is available on `v1`, a Rust caller can keep Linux checks for documentation and run all platforms otherwise:
+
+```yaml
+jobs:
+  scope:
+    uses: weihyo/workflows/.github/workflows/ci-scope.yml@v1
+    with:
+      docs-files: |
+        README.md
+        CONTRIBUTING.md
+
+  ci:
+    needs: scope
+    uses: weihyo/workflows/.github/workflows/rust-ci.yml@v1
+    with:
+      lint-actions: true
+      os: >-
+        ${{ needs.scope.outputs.scope == 'docs'
+          && '["ubuntu-24.04"]'
+          || '["ubuntu-24.04", "macos-15", "windows-2025"]' }}
+
+  gate:
+    name: CI
+    if: always()
+    needs: [scope, ci]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require a valid plan and every planned job
+        shell: bash
+        env:
+          SCOPE: ${{ needs.scope.outputs.scope }}
+          CLASSIFY: ${{ needs.scope.result }}
+          RUST_CI: ${{ needs.ci.result }}
+        run: |
+          set -euo pipefail
+          [[ "$SCOPE" == full || ( "$GITHUB_EVENT_NAME" == pull_request && "$SCOPE" == docs ) ]]
+          [[ "$CLASSIFY" == success && "$RUST_CI" == success ]]
+          echo "Passed the $SCOPE plan." >> "$GITHUB_STEP_SUMMARY"
+```
+
+Keep the workflow trigger unfiltered. Include any other required jobs in both the gate's direct dependencies and its success checks. Verify the actual matrix and the stable `CI` check before requiring it on the default branch. A runner shortage is never a reason to change the plan.
+
 ### Rust CI (`rust-ci.yml`)
 
 Runs pinned-toolchain Rust checks and tests across Linux, macOS, and Windows with minimal `contents: read` permissions and `Swatinem/rust-cache` (saved only on `main`).
