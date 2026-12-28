@@ -7,11 +7,21 @@ on:
         description: Check the caller's GitHub Actions files once from the repository root
         type: boolean
         default: false
-      os:
-        description: JSON array of GitHub-hosted runner labels
+      plan:
+        description: Execution plan from ci-scope.yml (fast or full)
         required: false
         type: string
-        default: '["ubuntu-latest", "macos-latest", "windows-latest"]'
+        default: full
+      linux-runner:
+        description: GitHub-hosted Linux runner label for Stage 1
+        required: false
+        type: string
+        default: ubuntu-latest
+      cross-os:
+        description: Non-empty JSON array of cross-platform runner labels for Stage 2
+        required: false
+        type: string
+        default: '["macos-15", "windows-latest"]'
       working-directory:
         description: Relative directory containing the Cargo project and optional scripts/ci.sh
         required: false
@@ -23,7 +33,7 @@ on:
         type: string
         default: ""
       timeout-minutes:
-        description: Timeout for each runner in the Rust matrix
+        description: Timeout for each runner in the Rust pipeline
         required: false
         type: number
         default: 30
@@ -36,14 +46,10 @@ jobs:
     if: inputs.lint-actions
     uses: ./.github/workflows/actions-lint.yml
 
-  rust:
-    name: Rust (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+  linux:
+    name: Rust (Linux)
+    runs-on: ${{ inputs.linux-runner }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(inputs.os) }}
     env:
       CARGO_TERM_COLOR: always
     defaults:
@@ -51,17 +57,23 @@ jobs:
         shell: bash
         working-directory: ${{ inputs.working-directory }}
     steps:
-      - name: Enable Windows longpaths
-        if: runner.os == 'Windows'
+      - name: Validate execution plan
         working-directory: .
-        run: git config --global core.longpaths true
+        env:
+          PLAN: ${{ inputs.plan }}
+        run: |
+          set -euo pipefail
+          if [[ "$PLAN" != fast && "$PLAN" != full ]]; then
+            echo "Invalid plan '$PLAN'; expected 'fast' or 'full'." >&2
+            exit 2
+          fi
 
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       - name: Install Linux system dependencies
-        if: runner.os == 'Linux' && inputs.linux-apt-packages != ''
+        if: inputs.linux-apt-packages != ''
         env:
           APT_PACKAGES: ${{ inputs.linux-apt-packages }}
         run: |
@@ -88,7 +100,6 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Format
-        if: runner.os == 'Linux'
         run: |
           if [[ -f scripts/ci.sh ]]; then
             bash scripts/ci.sh fmt
@@ -105,12 +116,63 @@ jobs:
           fi
 
       - name: Docs
-        if: runner.os == 'Linux'
         run: |
           if [[ -f scripts/ci.sh ]]; then
             bash scripts/ci.sh doc
           else
             RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
+          fi
+
+      - name: Test
+        run: |
+          if [[ -f scripts/ci.sh ]]; then
+            bash scripts/ci.sh test
+          else
+            cargo test --locked --workspace --no-fail-fast
+          fi
+
+  cross:
+    name: Rust (${{ matrix.os }})
+    needs: linux
+    if: ${{ inputs.plan != 'fast' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.cross-os) }}
+    env:
+      CARGO_TERM_COLOR: always
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - name: Enable Windows longpaths
+        if: runner.os == 'Windows'
+        working-directory: .
+        run: git config --global core.longpaths true
+
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install pinned toolchain and components
+        run: rustup show active-toolchain
+
+      - name: Cache cargo registry & target
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ inputs.working-directory }}
+          workspaces: ${{ inputs.working-directory }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Lint
+        run: |
+          if [[ -f scripts/ci.sh ]]; then
+            bash scripts/ci.sh lint
+          else
+            cargo clippy --locked --workspace --all-targets -- -D warnings
           fi
 
       - name: Test

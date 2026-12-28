@@ -1,0 +1,325 @@
+name: Release Verify
+
+on:
+  workflow_call:
+    inputs:
+      revision:
+        description: Commit SHA to verify (defaults to github.sha)
+        required: false
+        type: string
+        default: ""
+      workflow:
+        description: CI workflow filename to inspect
+        required: false
+        type: string
+        default: ci.yml
+      required-os:
+        description: JSON array of logical OS families required to have succeeded (linux, macos, windows)
+        required: false
+        type: string
+        default: '["linux", "macos", "windows"]'
+      gate-job:
+        description: Required aggregate gate job name
+        required: false
+        type: string
+        default: CI
+    outputs:
+      verified-run-id:
+        description: Workflow run ID that verified the commit tree across all required platforms
+        value: ${{ jobs.verify.outputs.verified-run-id }}
+      verified-sha:
+        description: Commit SHA verified by that run (revision itself or tree-identical merged PR head)
+        value: ${{ jobs.verify.outputs.verified-sha }}
+      linux-runner:
+        description: Centralized GitHub-hosted Linux runner label
+        value: ${{ jobs.verify.outputs.linux-runner }}
+      macos-runner:
+        description: Centralized GitHub-hosted macOS runner label
+        value: ${{ jobs.verify.outputs.macos-runner }}
+      windows-runner:
+        description: Centralized GitHub-hosted Windows runner label
+        value: ${{ jobs.verify.outputs.windows-runner }}
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify:
+    name: Verify release CI coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      verified-run-id: ${{ steps.verify.outputs.verified-run-id }}
+      verified-sha: ${{ steps.verify.outputs.verified-sha }}
+      linux-runner: ${{ steps.verify.outputs.linux-runner }}
+      macos-runner: ${{ steps.verify.outputs.macos-runner }}
+      windows-runner: ${{ steps.verify.outputs.windows-runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify full multi-platform CI passed for the release tree
+        id: verify
+        shell: python3 -I {0}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ inputs.revision }}
+          WORKFLOW_FILE: ${{ inputs.workflow }}
+          REQUIRED_OS: ${{ inputs.required-os }}
+          GATE_JOB: ${{ inputs.gate-job }}
+        run: |
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          from urllib.parse import urlencode
+
+          # Must stay identical to ci-scope.yml (enforced by tests/test_release_verify.py).
+          LINUX_RUNNER = "ubuntu-latest"
+          MACOS_RUNNER = "macos-15"
+          WINDOWS_RUNNER = "windows-latest"
+
+          SHA_RE = re.compile(r"[0-9a-f]{40}")
+          OS_PREFIXES = {
+              "linux": "ubuntu-",
+              "macos": "macos-",
+              "windows": "windows-",
+          }
+
+
+          def run_cmd(args: list[str]) -> str:
+              result = subprocess.run(args, capture_output=True, text=True)
+              if result.returncode != 0:
+                  detail = result.stderr.strip() or result.stdout.strip()
+                  raise RuntimeError(f"Command failed ({' '.join(args)}): {detail}")
+              return result.stdout
+
+
+          def gh_json(path: str):
+              return json.loads(run_cmd(["gh", "api", path]))
+
+
+          def gh_run_jobs(repo: str, run_id: int) -> list[dict]:
+              raw = run_cmd(
+                  [
+                      "gh",
+                      "api",
+                      "--paginate",
+                      f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100",
+                      "--jq",
+                      ".jobs",
+                  ]
+              )
+              jobs: list[dict] = []
+              for line in raw.splitlines():
+                  line = line.strip()
+                  if line:
+                      jobs.extend(json.loads(line))
+              return jobs
+
+
+          def verify_git_lineage(target_sha: str, explicit_revision: bool) -> str:
+              if not SHA_RE.fullmatch(target_sha):
+                  raise RuntimeError(f"Invalid revision SHA: {target_sha!r}")
+
+              if not explicit_revision and os.environ.get("GITHUB_REF_TYPE") == "tag":
+                  tag_ref = os.environ["GITHUB_REF"]
+                  tag_commit = run_cmd(["git", "rev-parse", f"{tag_ref}^{{commit}}"]).strip()
+                  if tag_commit != target_sha:
+                      raise RuntimeError(
+                          f"Tag {tag_ref} points to {tag_commit}, not {target_sha}"
+                      )
+
+              ancestor = subprocess.run(
+                  ["git", "merge-base", "--is-ancestor", target_sha, "origin/main"],
+                  capture_output=True,
+                  text=True,
+              )
+              if ancestor.returncode != 0:
+                  raise RuntimeError(
+                      f"Revision {target_sha} is not an ancestor of origin/main"
+                  )
+
+              return run_cmd(["git", "rev-parse", f"{target_sha}^{{tree}}"]).strip()
+
+
+          def parse_required_os(raw: str) -> list[str]:
+              parsed = json.loads(raw)
+              if not isinstance(parsed, list) or not parsed:
+                  raise RuntimeError("required-os must be a non-empty JSON array")
+              result: list[str] = []
+              for item in parsed:
+                  if not isinstance(item, str) or item not in OS_PREFIXES:
+                      raise RuntimeError(f"Unsupported OS family in required-os: {item!r}")
+                  if item not in result:
+                      result.append(item)
+              return result
+
+
+          def check_run_coverage(
+              jobs: list[dict], gate_job: str, required_os: list[str]
+          ) -> tuple[bool, list[str]]:
+              gate_ok = any(
+                  job.get("name") == gate_job
+                  and job.get("status") == "completed"
+                  and job.get("conclusion") == "success"
+                  for job in jobs
+              )
+              if not gate_ok:
+                  return False, [f"gate:{gate_job}"]
+
+              missing: list[str] = []
+              for family in required_os:
+                  prefix = OS_PREFIXES[family]
+                  matched = any(
+                      job.get("name") != gate_job
+                      and job.get("status") == "completed"
+                      and job.get("conclusion") == "success"
+                      and any(
+                          isinstance(label, str) and label.lower().startswith(prefix)
+                          for label in job.get("labels", [])
+                      )
+                      for job in jobs
+                  )
+                  if not matched:
+                      missing.append(family)
+              return not missing, missing
+
+
+          def verify_release(
+              repo: str,
+              target_sha: str,
+              target_tree: str,
+              workflow: str,
+              required_os: list[str],
+              gate_job: str,
+          ) -> tuple[int, str]:
+              # 1. Fail closed if the latest completed main CI run on target_sha itself failed.
+              main_query = urlencode({"head_sha": target_sha, "per_page": 20})
+              target_runs = gh_json(
+                  f"repos/{repo}/actions/workflows/{workflow}/runs?{main_query}"
+              ).get("workflow_runs", [])
+              main_completed = [
+                  r
+                  for r in target_runs
+                  if r.get("head_sha") == target_sha
+                  and r.get("head_branch") == "main"
+                  and r.get("event") in {"push", "workflow_dispatch", "schedule"}
+                  and r.get("status") == "completed"
+              ]
+              if main_completed:
+                  latest_main = max(main_completed, key=lambda r: r["id"])
+                  if latest_main.get("conclusion") != "success":
+                      raise RuntimeError(
+                          f"Latest main CI run {latest_main['id']} on {target_sha} "
+                          f"finished with {latest_main.get('conclusion')!r}; refusing release."
+                      )
+
+              # 2. Gather candidate commits with an identical Git tree SHA.
+              candidates: list[tuple[str, set[str], list[dict] | None]] = [
+                  (target_sha, {"push", "workflow_dispatch", "schedule"}, target_runs)
+              ]
+              seen_shas = {target_sha}
+
+              pulls = gh_json(f"repos/{repo}/commits/{target_sha}/pulls?per_page=100")
+              for pr in pulls:
+                  if pr.get("base", {}).get("ref") != "main" or not pr.get("merged_at"):
+                      continue
+                  pr_head = pr.get("head", {}).get("sha", "")
+                  if not SHA_RE.fullmatch(pr_head):
+                      continue
+                  pr_commit = gh_json(f"repos/{repo}/commits/{pr_head}")
+                  pr_tree = pr_commit.get("commit", {}).get("tree", {}).get("sha")
+                  if pr_tree != target_tree:
+                      continue
+                  if pr_head == target_sha:
+                      candidates[0][1].add("pull_request")
+                  elif pr_head not in seen_shas:
+                      seen_shas.add(pr_head)
+                      candidates.append((pr_head, {"pull_request"}, None))
+
+              # 3. Inspect successful CI runs across candidates for complete platform coverage.
+              diagnostics: list[str] = []
+              for sha, allowed_events, prefetched in candidates:
+                  if prefetched is None:
+                      query = urlencode({"head_sha": sha, "per_page": 20})
+                      runs = gh_json(
+                          f"repos/{repo}/actions/workflows/{workflow}/runs?{query}"
+                      ).get("workflow_runs", [])
+                  else:
+                      runs = prefetched
+
+                  matching = [
+                      r
+                      for r in runs
+                      if r.get("head_sha") == sha
+                      and r.get("status") == "completed"
+                      and r.get("conclusion") == "success"
+                      and r.get("event") in allowed_events
+                      and (
+                          r.get("event") == "pull_request"
+                          or r.get("head_branch") == "main"
+                      )
+                  ]
+                  matching.sort(key=lambda r: r["id"], reverse=True)
+
+                  for run in matching:
+                      jobs = gh_run_jobs(repo, run["id"])
+                      ok, missing = check_run_coverage(jobs, gate_job, required_os)
+                      if ok:
+                          return run["id"], sha
+                      diagnostics.append(
+                          f"run {run['id']} ({run['event']} on {sha[:10]}) missing {', '.join(missing)}"
+                      )
+
+              detail = "; ".join(diagnostics) if diagnostics else "no successful CI runs found"
+              raise RuntimeError(
+                  f"Release blocked for {target_sha[:10]} (tree {target_tree[:10]}): "
+                  f"no completed {workflow} run proved full coverage ({', '.join(required_os)}). "
+                  f"Inspected: {detail}. Trigger workflow_dispatch on main to run full CI and retry."
+              )
+
+
+          def main() -> int:
+              repo = os.environ["GITHUB_REPOSITORY"]
+              explicit_rev = os.environ.get("REVISION", "").strip()
+              target_sha = explicit_rev or os.environ["GITHUB_SHA"]
+              workflow = os.environ.get("WORKFLOW_FILE", "ci.yml").strip() or "ci.yml"
+              gate_job = os.environ.get("GATE_JOB", "CI").strip() or "CI"
+              required_os = parse_required_os(os.environ.get("REQUIRED_OS", '["linux","macos","windows"]'))
+
+              target_tree = verify_git_lineage(target_sha, bool(explicit_rev))
+              run_id, verified_sha = verify_release(
+                  repo, target_sha, target_tree, workflow, required_os, gate_job
+              )
+
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                  print(f"verified-run-id={run_id}", file=output)
+                  print(f"verified-sha={verified_sha}", file=output)
+                  print(f"linux-runner={LINUX_RUNNER}", file=output)
+                  print(f"macos-runner={MACOS_RUNNER}", file=output)
+                  print(f"windows-runner={WINDOWS_RUNNER}", file=output)
+
+              summary = (
+                  f"Verified release tree `{target_tree[:12]}` ({target_sha[:12]}) "
+                  f"via `{workflow}` run `{run_id}` on `{verified_sha[:12]}` "
+                  f"({', '.join(required_os)})."
+              )
+              print(summary)
+              summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+              if summary_path:
+                  with open(summary_path, "a", encoding="utf-8") as f:
+                      print(summary, file=f)
+              return 0
+
+
+          if __name__ == "__main__":
+              try:
+                  sys.exit(main())
+              except RuntimeError as exc:
+                  print(f"::error::{exc}", file=sys.stderr)
+                  sys.exit(1)

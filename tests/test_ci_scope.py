@@ -1,5 +1,6 @@
 """Run the workflow's classifier against real Git histories in a temporary repository."""
 
+import json
 import os
 import subprocess
 import sys
@@ -17,6 +18,12 @@ class ScopeTest(unittest.TestCase):
         self.git("commit", "-qm", "fixture")
         return self.git("rev-parse", "HEAD")
 
+    def write(self, rel_path: str, content: str = "x\n"):
+        target = self.repo / rel_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content)
+        return target
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -25,67 +32,188 @@ class ScopeTest(unittest.TestCase):
         self.git("config", "user.name", "CI")
         self.git("config", "user.email", "fixture@example.invalid")
         self.git("config", "commit.gpgsign", "false")
-        (self.repo / "code.lua").write_text("return 1\n")
-        (self.repo / "README.md").write_text("Install\n")
+        self.write("code.lua", "return 1\n")
+        self.write("README.md", "Install\n")
+        self.write("Cargo.lock", "version = 4\n")
+        self.write(".agents/skills/contribute/SKILL.md", "# Contribute\n")
+        self.write(".github/ISSUE_TEMPLATE/bug.yml", "name: Bug\n")
         self.base = self.commit()
 
     def classify(
-        self, head, *, base=None, event="pull_request", docs="README.md\nCHANGELOG.md\n"
-    ):
+        self,
+        head,
+        *,
+        base=None,
+        before=None,
+        after=None,
+        event="pull_request",
+        ref="refs/pull/1/merge",
+        extra="",
+    ) -> dict[str, str]:
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "output"
             env = dict(
                 os.environ,
                 GITHUB_EVENT_NAME=event,
+                GITHUB_REF=ref,
                 GITHUB_OUTPUT=str(output),
                 BASE_SHA=base or self.base,
                 HEAD_SHA=head,
-                DOCS_FILES=docs,
+                BEFORE_SHA=before or "",
+                AFTER_SHA=after or "",
+                EXTRA_FAST_PATHS=extra,
             )
             subprocess.run(
                 [sys.executable, "-I", CLASSIFIER], cwd=self.repo, env=env, check=True
             )
-            return output.read_text().strip()
+            pairs: dict[str, str] = {}
+            for line in output.read_text().splitlines():
+                key, _, value = line.partition("=")
+                pairs[key] = value
+            return pairs
 
-    def test_exact_paths_and_event(self):
-        (self.repo / "README.md").write_text("Usage\n")
-        (self.repo / "CHANGELOG.md").write_text("Release\n")
+    def test_builtin_fast_paths_and_runner_outputs(self):
+        self.write("README.md", "Usage\n")
+        self.write("CHANGELOG.md", "Release\n")
+        self.write("AGENTS.md", "Rules\n")
+        self.write("LICENSE-MIT", "MIT\n")
+        self.write("docs/guide/intro.md", "Intro\n")
+        self.write("hk.pkl", 'min_hk_version = "2.19.0"\n')
+        self.write(".gitignore", "target/\n")
+        self.write(".github/arbitre.yaml", "ignores: []\n")
+        self.write(".github/PULL_REQUEST_TEMPLATE.md", "## Summary\n")
+        self.write(".agents/contribute.lock.json", "{}\n")
         head = self.commit()
-        self.assertEqual(self.classify(head), "scope=docs")
-        self.assertEqual(self.classify(head, docs="README.md"), "scope=full")
-        self.assertEqual(self.classify(head, docs=""), "scope=full")
-        self.assertEqual(self.classify(head, event="push"), "scope=full")
-        self.assertEqual(self.classify(head, base=head), "scope=full")
-        self.assertEqual(self.classify(head, base="unknown"), "scope=full")
+
+        result = self.classify(head)
+        self.assertEqual(result["plan"], "fast")
+        self.assertEqual(result["reason"], "pr-light")
+        self.assertEqual(result["linux-runner"], "ubuntu-latest")
+        self.assertEqual(result["macos-runner"], "macos-15")
+        self.assertEqual(result["windows-runner"], "windows-latest")
+        self.assertEqual(
+            json.loads(result["cross-os"]), ["macos-15", "windows-latest"]
+        )
+
+    def test_deletable_prefixes_allow_deletions_but_docs_forbid_deletions(self):
+        (self.repo / ".agents/skills/contribute/SKILL.md").unlink()
+        (self.repo / ".github/ISSUE_TEMPLATE/bug.yml").unlink()
+        head = self.commit()
+        self.assertEqual(self.classify(head)["plan"], "fast")
+
+        (self.repo / "README.md").unlink()
+        head2 = self.commit()
+        self.assertEqual(self.classify(head2)["plan"], "full")
+
+    def test_redline_files_always_require_full(self):
+        for rel in (
+            ".gitattributes",
+            ".github/workflows/ci.yml",
+            "docs/report.html",
+            "scripts/ci.sh",
+            "Makefile",
+        ):
+            self.git("checkout", "-q", "--detach", self.base)
+            self.write(rel, "changed\n")
+            head = self.commit()
+            self.assertEqual(self.classify(head)["plan"], "full", rel)
+
+    def test_extra_fast_paths_must_be_markdown(self):
+        self.write("NOTES.md", "extra\n")
+        head = self.commit()
+        self.assertEqual(self.classify(head)["plan"], "full")
+        self.assertEqual(self.classify(head, extra="NOTES.md\n")["plan"], "fast")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.classify(head, extra="script.sh\n")
 
     def test_uses_merge_base_not_branch_tips_or_last_commit(self):
-        (self.repo / "code.lua").write_text("return 2\n")
+        self.write("code.lua", "return 2\n")
         advanced_base = self.commit()
         self.git("checkout", "-q", "--detach", self.base)
-        (self.repo / "README.md").write_text("Usage\n")
+        self.write("README.md", "Usage\n")
         head = self.commit()
-        self.assertEqual(self.classify(head, base=advanced_base), "scope=docs")
+        self.assertEqual(self.classify(head, base=advanced_base)["plan"], "fast")
         (self.repo / "code.lua").unlink()
         self.commit()
-        (self.repo / "CHANGELOG.md").write_text("Release\n")
-        self.assertEqual(self.classify(self.commit()), "scope=full")
+        self.write("CHANGELOG.md", "Release\n")
+        self.assertEqual(self.classify(self.commit())["plan"], "full")
 
-    def test_code_and_docs_in_one_commit(self):
-        (self.repo / "code.lua").write_text("return 2\n")
-        (self.repo / "README.md").write_text("Usage\n")
-        self.assertEqual(self.classify(self.commit()), "scope=full")
+    def test_code_rename_symlink_and_executable_mode_require_full(self):
+        self.write("code.lua", "return 2\n")
+        self.write("README.md", "Usage\n")
+        self.assertEqual(self.classify(self.commit())["plan"], "full")
 
-    def test_rename_to_allowed_path(self):
+        self.git("checkout", "-q", "--detach", self.base)
         (self.repo / "code.lua").rename(self.repo / "CHANGELOG.md")
-        self.assertEqual(self.classify(self.commit()), "scope=full")
+        self.assertEqual(self.classify(self.commit())["plan"], "full")
 
-    def test_unusual_filename_is_not_two_allowed_paths(self):
-        (self.repo / "README.md\nCHANGELOG.md").write_text("other\n")
-        self.assertEqual(self.classify(self.commit()), "scope=full")
-
-    def test_symlink_is_not_documentation(self):
+        self.git("checkout", "-q", "--detach", self.base)
         (self.repo / "CHANGELOG.md").symlink_to("code.lua")
-        self.assertEqual(self.classify(self.commit()), "scope=full")
+        self.assertEqual(self.classify(self.commit())["plan"], "full")
+
+        self.git("checkout", "-q", "--detach", self.base)
+        doc = self.write("docs/exec.md", "# hi\n")
+        doc.chmod(0o755)
+        self.assertEqual(self.classify(self.commit())["plan"], "full")
+
+    def test_push_main_fast_vs_lockfile_and_fail_closed(self):
+        self.write("code.lua", "return 2\n")
+        after_code = self.commit()
+        res_fast = self.classify(
+            after_code,
+            event="push",
+            ref="refs/heads/main",
+            before=self.base,
+            after=after_code,
+        )
+        self.assertEqual(res_fast["plan"], "fast")
+        self.assertEqual(res_fast["reason"], "main-fast")
+
+        self.write("Cargo.lock", "version = 5\n")
+        after_lock = self.commit()
+        res_lock = self.classify(
+            after_lock,
+            event="push",
+            ref="refs/heads/main",
+            before=after_code,
+            after=after_lock,
+        )
+        self.assertEqual(res_lock["plan"], "full")
+        self.assertEqual(res_lock["reason"], "main-lockfile")
+
+        # Initial push / non-main push / force push fail closed to full.
+        self.assertEqual(
+            self.classify(
+                after_code,
+                event="push",
+                ref="refs/heads/main",
+                before="0" * 40,
+                after=after_code,
+            )["plan"],
+            "full",
+        )
+        self.assertEqual(
+            self.classify(
+                after_code,
+                event="push",
+                ref="refs/tags/v1.0.0",
+                before=self.base,
+                after=after_code,
+            )["plan"],
+            "full",
+        )
+
+    def test_manual_and_schedule_always_full(self):
+        self.assertEqual(
+            self.classify(self.base, event="workflow_dispatch", ref="refs/heads/main")[
+                "reason"
+            ],
+            "manual",
+        )
+        self.assertEqual(
+            self.classify(self.base, event="schedule", ref="refs/heads/main")["reason"],
+            "schedule",
+        )
 
 
 if __name__ == "__main__":
