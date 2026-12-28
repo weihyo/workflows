@@ -19,7 +19,7 @@ jobs:
   lint:
     name: Lint fixture shell scripts
     needs: scope
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
@@ -71,14 +71,14 @@ jobs:
       fat-lto: true
       targets: >-
         [
-          {"os":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu"},
-          {"os":"macos-15","target":"aarch64-apple-darwin"},
-          {"os":"windows-2025","target":"x86_64-pc-windows-msvc"}
+          {"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu"},
+          {"os":"macos-latest","target":"aarch64-apple-darwin"},
+          {"os":"windows-latest","target":"x86_64-pc-windows-msvc"}
         ]
 
   verify-artifacts:
     needs: rust-build
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/download-artifact@v8
@@ -96,3 +96,44 @@ jobs:
           linux=binaries/x86_64-unknown-linux-gnu/fixture-default
           chmod +x "$linux"
           test "$("$linux")" = 5
+
+  gate:
+    name: CI
+    if: always()
+    needs: [scope, lint, rust-default, rust-script, rust-build, verify-artifacts]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require the full plan and every test job
+        shell: bash
+        env:
+          SCOPE: ${{ needs.scope.outputs.scope }}
+          SCOPE_RESULT: ${{ needs.scope.result }}
+          LINT_RESULT: ${{ needs.lint.result }}
+          RUST_DEFAULT_RESULT: ${{ needs.rust-default.result }}
+          RUST_SCRIPT_RESULT: ${{ needs.rust-script.result }}
+          RUST_BUILD_RESULT: ${{ needs.rust-build.result }}
+          VERIFY_ARTIFACTS_RESULT: ${{ needs.verify-artifacts.result }}
+        run: |
+          set -euo pipefail
+          failed=0
+          if [[ "$SCOPE" != full ]]; then
+            echo "Expected full scope, got '${SCOPE}'." >&2
+            failed=1
+          fi
+          for check in \
+            "scope:${SCOPE_RESULT}" \
+            "lint:${LINT_RESULT}" \
+            "rust-default:${RUST_DEFAULT_RESULT}" \
+            "rust-script:${RUST_SCRIPT_RESULT}" \
+            "rust-build:${RUST_BUILD_RESULT}" \
+            "verify-artifacts:${VERIFY_ARTIFACTS_RESULT}"; do
+            if [[ "${check#*:}" != success ]]; then
+              echo "Upstream job ${check%%:*} finished with '${check#*:}'." >&2
+              failed=1
+            fi
+          done
+          if (( failed != 0 )); then
+            exit 1
+          fi
+          echo "Passed the $SCOPE plan." >> "$GITHUB_STEP_SUMMARY"
