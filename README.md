@@ -42,14 +42,14 @@ jobs:
       lint-actions: true
       os: >-
         ${{ needs.scope.outputs.scope == 'docs'
-          && '["ubuntu-24.04"]'
-          || '["ubuntu-24.04", "macos-15", "windows-2025"]' }}
+          && '["ubuntu-latest"]'
+          || '["ubuntu-latest", "macos-latest", "windows-latest"]' }}
 
   gate:
     name: CI
     if: always()
     needs: [scope, ci]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Require a valid plan and every planned job
@@ -101,7 +101,7 @@ jobs:
 | Input | Default | Description |
 | --- | --- | --- |
 | `lint-actions` | `false` | Run Actions lint once, independently of the Rust matrix and `working-directory`. |
-| `os` | `'["ubuntu-24.04", "macos-15", "windows-2025"]'` | JSON array of GitHub-hosted runner labels |
+| `os` | `'["ubuntu-latest", "macos-latest", "windows-latest"]'` | JSON array of GitHub-hosted runner labels |
 | `working-directory` | `'.'` | Relative path to the Cargo project and optional `scripts/ci.sh` |
 | `linux-apt-packages` | `""` | Space-separated package names, for example `pkg-config libxdo-dev`. Only Linux runners install them, before Rust checks. |
 | `timeout-minutes` | `30` | Job timeout in minutes for each runner in the matrix |
@@ -138,9 +138,9 @@ jobs:
       tag: ${{ github.ref_name }}
       targets: >-
         [
-          {"os":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu"},
-          {"os":"macos-15","target":"aarch64-apple-darwin"},
-          {"os":"windows-2025","target":"x86_64-pc-windows-msvc"}
+          {"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu"},
+          {"os":"macos-latest","target":"aarch64-apple-darwin"},
+          {"os":"windows-latest","target":"x86_64-pc-windows-msvc"}
         ]
 ```
 

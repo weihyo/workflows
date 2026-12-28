@@ -21,7 +21,7 @@ Shared read-only GitHub Actions reusable workflows for `weihyo` repositories.
 For any change intended for commit, read [contribute](.agents/skills/contribute/SKILL.md) before starting. Keep the [pinned copy](.agents/contribute.lock.json) unchanged between upgrades. Put project rules here.
 
 - Write PRs in English. No changelog is maintained.
-- Follow the [local checks](#entry-points). Before merge, require every [Test workflows](.github/workflows/test.yml) job to pass on the latest PR head, including shell and Actions lint, both Rust CI fixture matrices, the cross-platform build and artifact verification.
+- Follow the [local checks](#entry-points). Before merge, require the `CI` aggregate gate and every [Test workflows](.github/workflows/test.yml) job to pass on the latest PR head, including scope classification, shell and Actions lint, both Rust CI fixture matrices, the cross-platform build and artifact verification.
 
 ## Project Boundaries
 

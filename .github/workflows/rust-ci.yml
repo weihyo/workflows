@@ -11,7 +11,7 @@ on:
         description: JSON array of GitHub-hosted runner labels
         required: false
         type: string
-        default: '["ubuntu-24.04", "macos-15", "windows-2025"]'
+        default: '["ubuntu-latest", "macos-latest", "windows-latest"]'
       working-directory:
         description: Relative directory containing the Cargo project and optional scripts/ci.sh
         required: false
