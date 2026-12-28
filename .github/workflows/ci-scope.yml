@@ -3,14 +3,29 @@ name: CI Scope
 on:
   workflow_call:
     inputs:
-      docs-files:
-        description: Exact repository-relative Markdown paths, one per line. Empty disables the reduced plan.
+      extra-fast-paths:
+        description: Optional exact repository-relative Markdown paths, one per line.
         type: string
         default: ""
     outputs:
-      scope:
-        description: docs for approved documentation-only PRs, full otherwise
-        value: ${{ jobs.classify.outputs.scope }}
+      plan:
+        description: fast for approved non-platform PRs or lockfile-free main pushes, full otherwise
+        value: ${{ jobs.classify.outputs.plan }}
+      reason:
+        description: Human-readable classification reason
+        value: ${{ jobs.classify.outputs.reason }}
+      linux-runner:
+        description: Centralized GitHub-hosted Linux runner label
+        value: ${{ jobs.classify.outputs.linux-runner }}
+      macos-runner:
+        description: Centralized GitHub-hosted macOS runner label
+        value: ${{ jobs.classify.outputs.macos-runner }}
+      windows-runner:
+        description: Centralized GitHub-hosted Windows runner label
+        value: ${{ jobs.classify.outputs.windows-runner }}
+      cross-os:
+        description: Non-empty JSON array of cross-platform runner labels (macOS and Windows)
+        value: ${{ jobs.classify.outputs.cross-os }}
 
 permissions:
   contents: read
@@ -20,62 +35,210 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      scope: ${{ steps.plan.outputs.scope }}
+      plan: ${{ steps.plan.outputs.plan }}
+      reason: ${{ steps.plan.outputs.reason }}
+      linux-runner: ${{ steps.plan.outputs.linux-runner }}
+      macos-runner: ${{ steps.plan.outputs.macos-runner }}
+      windows-runner: ${{ steps.plan.outputs.windows-runner }}
+      cross-os: ${{ steps.plan.outputs.cross-os }}
     steps:
       - uses: actions/checkout@v7
-        if: github.event_name == 'pull_request' && inputs.docs-files != ''
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Classify the complete pull request
+      - name: Classify event and resolve runner labels
         id: plan
         shell: python3 -I {0}
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          DOCS_FILES: ${{ inputs.docs-files }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.event.after }}
+          EXTRA_FAST_PATHS: ${{ inputs.extra-fast-paths }}
         run: |
+          import json
           import os
           import re
           import subprocess
 
-          def classify():
-              if os.environ["GITHUB_EVENT_NAME"] != "pull_request":
-                  return "full"
-              allowed = {s.encode() for s in os.environ["DOCS_FILES"].splitlines() if s}
-              if not allowed:
-                  return "full"
-              if any(not path.endswith(b".md") for path in allowed):
-                  raise ValueError("docs-files must contain only Markdown paths")
+          # Single source of truth for GitHub-hosted runner labels across all callers.
+          LINUX_RUNNER = "ubuntu-latest"
+          MACOS_RUNNER = "macos-15"
+          WINDOWS_RUNNER = "windows-latest"
 
-              base, head = os.environ["BASE_SHA"], os.environ["HEAD_SHA"]
-              if not all(re.fullmatch("[0-9a-f]{40}", sha) for sha in (base, head)):
-                  return "full"
-              result = subprocess.run(["git", "merge-base", "--all", base, head],
-                                      stdout=subprocess.PIPE, text=True)
-              if result.returncode == 1:
-                  return "full"
-              result.check_returncode()
-              bases = result.stdout.splitlines()
-              if len(bases) != 1:
-                  return "full"
+          SHA_RE = re.compile(r"[0-9a-f]{40}")
+          ZERO_SHA = "0" * 40
 
-              # With rename detection off, each raw record is metadata NUL path NUL.
-              diff = subprocess.check_output([
-                  "git", "diff", "--raw", "-z", "--no-renames", "--ignore-submodules=none",
-                  bases[0], head, "--",
-              ])
+          DELETABLE_PREFIXES = (
+              b".agents/",
+              b".github/ISSUE_TEMPLATE/",
+          )
+          DELETABLE_EXACT = {
+              b"skills-lock.json",
+          }
+
+          AM_EXACT = {
+              b"README.md",
+              b"CHANGELOG.md",
+              b"AGENTS.md",
+              b"CONTRIBUTING.md",
+              b"CONTRIBUTING.zh-CN.md",
+              b"LICENSE",
+              b"THIRD_PARTY_NOTICES.md",
+              b"SECURITY.md",
+              b"CODE_OF_CONDUCT.md",
+              b".github/PULL_REQUEST_TEMPLATE.md",
+              b".github/arbitre.yaml",
+              b".github/main-branch-protection.json",
+              b".github/CODEOWNERS",
+              b".github/FUNDING.yml",
+              b".github/SECURITY.md",
+              b"hk.pkl",
+              b".gitignore",
+          }
+
+          LOCKFILE_NAMES = {
+              b"Cargo.lock",
+              b"rust-toolchain.toml",
+              b"build.zig.zon",
+              b"package-lock.json",
+              b"uv.lock",
+          }
+
+
+          def is_valid_sha(value: str) -> bool:
+              return bool(SHA_RE.fullmatch(value))
+
+
+          def parse_extra_paths(raw: str) -> set[bytes]:
+              extra = {line.encode() for line in raw.splitlines() if line}
+              if any(not path.endswith(b".md") for path in extra):
+                  raise ValueError("extra-fast-paths must contain only Markdown paths")
+              return extra
+
+
+          def is_deletable_path(path: bytes) -> bool:
+              return path in DELETABLE_EXACT or path.startswith(DELETABLE_PREFIXES)
+
+
+          def is_am_path(path: bytes, extra: set[bytes]) -> bool:
+              if path in AM_EXACT or path in extra:
+                  return True
+              if b"/" not in path and path.startswith(b"LICENSE-"):
+                  return True
+              if path.startswith(b"docs/") and path.endswith(b".md"):
+                  return True
+              return False
+
+
+          def git_raw_diff(left: str, right: str) -> list[tuple[bytes, bytes]] | None:
+              diff = subprocess.check_output(
+                  [
+                      "git",
+                      "diff",
+                      "--raw",
+                      "-z",
+                      "--no-renames",
+                      "--ignore-submodules=none",
+                      left,
+                      right,
+                      "--",
+                  ]
+              )
               if not diff or not diff.endswith(b"\0"):
-                  return "full"
+                  return None
               fields = diff[:-1].split(b"\0")
-              for meta, path in zip(fields[::2], fields[1::2], strict=True):
-                  old, new, _, _, status = meta.split()
-                  if path not in allowed or new != b"100644" or old not in (b":000000", b":100644"):
-                      return "full"
-                  if status not in (b"A", b"M"):
-                      return "full"
-              return "docs"
+              return list(zip(fields[::2], fields[1::2], strict=True))
 
-          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              print(f"scope={classify()}", file=output)
+
+          def classify() -> tuple[str, str]:
+              event = os.environ["GITHUB_EVENT_NAME"]
+              extra = parse_extra_paths(os.environ.get("EXTRA_FAST_PATHS", ""))
+
+              if event == "workflow_dispatch":
+                  return "full", "manual"
+              if event == "schedule":
+                  return "full", "schedule"
+
+              if event == "pull_request":
+                  base = os.environ.get("BASE_SHA", "")
+                  head = os.environ.get("HEAD_SHA", "")
+                  if not (is_valid_sha(base) and is_valid_sha(head)):
+                      return "full", "pr-full"
+                  result = subprocess.run(
+                      ["git", "merge-base", "--all", base, head],
+                      stdout=subprocess.PIPE,
+                      text=True,
+                  )
+                  if result.returncode == 1:
+                      return "full", "pr-full"
+                  result.check_returncode()
+                  bases = result.stdout.splitlines()
+                  if len(bases) != 1:
+                      return "full", "pr-full"
+
+                  entries = git_raw_diff(bases[0], head)
+                  if not entries:
+                      return "full", "pr-full"
+                  for meta, path in entries:
+                      old, new, _, _, status = meta.split()
+                      if is_deletable_path(path):
+                          if status in (b"A", b"M"):
+                              if old not in (b":000000", b":100644") or new != b"100644":
+                                  return "full", "pr-full"
+                          elif status == b"D":
+                              if old != b":100644" or new != b"000000":
+                                  return "full", "pr-full"
+                          else:
+                              return "full", "pr-full"
+                      elif is_am_path(path, extra):
+                          if (
+                              status not in (b"A", b"M")
+                              or old not in (b":000000", b":100644")
+                              or new != b"100644"
+                          ):
+                              return "full", "pr-full"
+                      else:
+                          return "full", "pr-full"
+                  return "fast", "pr-light"
+
+              if event == "push" and os.environ.get("GITHUB_REF") == "refs/heads/main":
+                  before = os.environ.get("BEFORE_SHA", "")
+                  after = os.environ.get("AFTER_SHA", "")
+                  if (
+                      not (is_valid_sha(before) and is_valid_sha(after))
+                      or before == ZERO_SHA
+                      or before == after
+                  ):
+                      return "full", "main-lockfile"
+                  ancestor = subprocess.run(
+                      ["git", "merge-base", "--is-ancestor", before, after],
+                      stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL,
+                  )
+                  if ancestor.returncode != 0:
+                      return "full", "main-lockfile"
+                  entries = git_raw_diff(before, after)
+                  if not entries:
+                      return "full", "main-lockfile"
+                  for _, path in entries:
+                      basename = path.rsplit(b"/", 1)[-1]
+                      if basename in LOCKFILE_NAMES:
+                          return "full", "main-lockfile"
+                  return "fast", "main-fast"
+
+              return "full", "default-full"
+
+
+          plan, reason = classify()
+          cross_os = json.dumps([MACOS_RUNNER, WINDOWS_RUNNER])
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"plan={plan}", file=output)
+              print(f"reason={reason}", file=output)
+              print(f"linux-runner={LINUX_RUNNER}", file=output)
+              print(f"macos-runner={MACOS_RUNNER}", file=output)
+              print(f"windows-runner={WINDOWS_RUNNER}", file=output)
+              print(f"cross-os={cross_os}", file=output)
