@@ -94,7 +94,7 @@ jobs:
 | `lint-actions` | `false` | Run Actions lint once from the repository root. |
 | `plan` | `full` | Execution plan (`fast` or `full`). |
 | `linux-runner` | `ubuntu-latest` | GitHub-hosted Linux runner label for Stage 1. |
-| `cross-os` | `'["macos-15", "windows-latest"]'` | Non-empty JSON array of cross-platform runner labels for Stage 2. |
+| `cross-os` | `'["macos-latest", "windows-latest"]'` | Non-empty JSON array of cross-platform runner labels for Stage 2. |
 | `working-directory` | `.` | Relative directory containing the Cargo project and optional `scripts/ci.sh`. |
 | `linux-apt-packages` | `""` | Space-separated apt package names installed on Linux before Rust checks. |
 | `timeout-minutes` | `30` | Job timeout in minutes for each runner. |

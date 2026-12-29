@@ -65,7 +65,7 @@ jobs:
 
           # Single source of truth for GitHub-hosted runner labels across all callers.
           LINUX_RUNNER = "ubuntu-latest"
-          MACOS_RUNNER = "macos-15"
+          MACOS_RUNNER = "macos-latest"
           WINDOWS_RUNNER = "windows-latest"
 
           SHA_RE = re.compile(r"[0-9a-f]{40}")

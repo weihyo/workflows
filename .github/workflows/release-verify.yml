@@ -80,7 +80,7 @@ jobs:
 
           # Must stay identical to ci-scope.yml (enforced by tests/test_release_verify.py).
           LINUX_RUNNER = "ubuntu-latest"
-          MACOS_RUNNER = "macos-15"
+          MACOS_RUNNER = "macos-latest"
           WINDOWS_RUNNER = "windows-latest"
 
           SHA_RE = re.compile(r"[0-9a-f]{40}")

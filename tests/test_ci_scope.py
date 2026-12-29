@@ -89,10 +89,10 @@ class ScopeTest(unittest.TestCase):
         self.assertEqual(result["plan"], "fast")
         self.assertEqual(result["reason"], "pr-light")
         self.assertEqual(result["linux-runner"], "ubuntu-latest")
-        self.assertEqual(result["macos-runner"], "macos-15")
+        self.assertEqual(result["macos-runner"], "macos-latest")
         self.assertEqual(result["windows-runner"], "windows-latest")
         self.assertEqual(
-            json.loads(result["cross-os"]), ["macos-15", "windows-latest"]
+            json.loads(result["cross-os"]), ["macos-latest", "windows-latest"]
         )
 
     def test_deletable_prefixes_allow_deletions_but_docs_forbid_deletions(self):

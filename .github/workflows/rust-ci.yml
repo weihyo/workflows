@@ -21,7 +21,7 @@ on:
         description: Non-empty JSON array of cross-platform runner labels for Stage 2
         required: false
         type: string
-        default: '["macos-15", "windows-latest"]'
+        default: '["macos-latest", "windows-latest"]'
       working-directory:
         description: Relative directory containing the Cargo project and optional scripts/ci.sh
         required: false
