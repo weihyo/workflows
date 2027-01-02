@@ -7,6 +7,14 @@ on:
         description: Optional exact repository-relative Markdown paths, one per line.
         type: string
         default: ""
+      mise:
+        description: Track mise configuration, tasks and locks instead of the v2 lockfile defaults.
+        type: boolean
+        default: false
+      full-paths:
+        description: Exact repository-relative paths requiring full coverage on PRs and main, one per line.
+        type: string
+        default: ""
     outputs:
       plan:
         description: fast for approved non-platform PRs or lockfile-free main pushes, full otherwise
@@ -57,6 +65,8 @@ jobs:
           BEFORE_SHA: ${{ github.event.before }}
           AFTER_SHA: ${{ github.event.after }}
           EXTRA_FAST_PATHS: ${{ inputs.extra-fast-paths }}
+          SCOPE_MISE: ${{ toJSON(inputs.mise) }}
+          FULL_PATHS: ${{ inputs.full-paths }}
         run: |
           import json
           import os
@@ -99,7 +109,8 @@ jobs:
               b".gitignore",
           }
 
-          LOCKFILE_NAMES = {
+          # Only for existing v2 callers on pushes to main.
+          LEGACY_LOCKFILE_NAMES = {
               b"Cargo.lock",
               b"rust-toolchain.toml",
               b"build.zig.zon",
@@ -117,6 +128,33 @@ jobs:
               if any(not path.endswith(b".md") for path in extra):
                   raise ValueError("extra-fast-paths must contain only Markdown paths")
               return extra
+
+
+          def parse_full_paths(raw: str) -> set[bytes]:
+              paths = set()
+              for path in raw.splitlines():
+                  if not path:
+                      continue
+                  if (
+                      path != path.strip()
+                      or not path.isprintable()
+                      or any(part in ("", ".", "..") for part in path.split("/"))
+                      or any(c in path for c in "\\:*?[]")
+                  ):
+                      raise ValueError("full-paths requires exact repository-relative paths")
+                  paths.add(path.encode())
+              return paths
+
+
+          def is_mise_input(path: bytes) -> bool:
+              # Include nested projects, config fragments, file tasks and lock shards.
+              *dirs, name = path.split(b"/")
+              if any(d in (b"mise", b".mise", b"mise-tasks", b".mise-tasks") for d in dirs):
+                  return True
+              return name == b".tool-versions" or (
+                  name.startswith((b"mise.", b".mise.", b"miserc.", b".miserc."))
+                  and name.endswith((b".toml", b".lock"))
+              )
 
 
           def is_deletable_path(path: bytes) -> bool:
@@ -156,6 +194,11 @@ jobs:
           def classify() -> tuple[str, str]:
               event = os.environ["GITHUB_EVENT_NAME"]
               extra = parse_extra_paths(os.environ.get("EXTRA_FAST_PATHS", ""))
+              mise = os.environ.get("SCOPE_MISE") == "true"
+              full_paths = parse_full_paths(os.environ.get("FULL_PATHS", ""))
+
+              def requires_full(path: bytes) -> bool:
+                  return path in full_paths or (mise and is_mise_input(path))
 
               if event == "workflow_dispatch":
                   return "full", "manual"
@@ -183,6 +226,8 @@ jobs:
                   if not entries:
                       return "full", "pr-full"
                   for meta, path in entries:
+                      if requires_full(path):
+                          return "full", "pr-full"
                       old, new, _, _, status = meta.split()
                       if is_deletable_path(path):
                           if status in (b"A", b"M"):
@@ -224,8 +269,9 @@ jobs:
                   if not entries:
                       return "full", "main-lockfile"
                   for _, path in entries:
-                      basename = path.rsplit(b"/", 1)[-1]
-                      if basename in LOCKFILE_NAMES:
+                      if requires_full(path):
+                          return "full", "main-input"
+                      if not mise and path.rsplit(b"/", 1)[-1] in LEGACY_LOCKFILE_NAMES:
                           return "full", "main-lockfile"
                   return "fast", "main-fast"
 

@@ -1,0 +1,10 @@
+[tasks]
+setup = "python --version"
+check = 'python -B -c "import add"'
+test = "python -B -m doctest add.py"
+verify = { run = [{ task = "check" }, { task = "test" }] }
+
+"release:plan" = "python ../release_plan.py"
+"build:release" = '''python -c "import py_compile; py_compile.compile('add.py', cfile='target/add.pyc', doraise=True)"'''
+"release:package" = "python ../package.py target/add.pyc"
+"release:verify" = "python ../verify_package.py add.pyc python"

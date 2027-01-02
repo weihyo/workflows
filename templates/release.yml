@@ -1,0 +1,33 @@
+# Copy to .github/workflows/release.yml and use the same REVIEWED_SHA as ci.yml.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: '!github.event.deleted'
+    permissions:
+      contents: read
+      actions: read
+    uses: weihyo/workflows/.github/workflows/release-verify.yml@REVIEWED_SHA
+    with:
+      required-os: '["linux","macos","windows"]'
+
+  assemble:
+    needs: verify
+    uses: weihyo/workflows/.github/workflows/mise-release.yml@REVIEWED_SHA
+    with:
+      version: ${{ github.ref_name }}
+      # setup: true
+
+  # A separate trusted job may consume needs.assemble.outputs.artifact-id
+  # after checking the manifest against needs.assemble.outputs.manifest-sha256.

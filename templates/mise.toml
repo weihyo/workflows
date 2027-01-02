@@ -1,0 +1,13 @@
+# Copy to the project root and replace the example commands with native tools
+# or focused scripts. Each command must return a nonzero status on failure.
+[tasks]
+check = "python scripts/check.py"
+test = "python scripts/test.py"
+verify = { run = [{ task = "check" }, { task = "test" }] }
+
+# Enable the optional setup and release tasks when the caller selects them.
+# setup = "python scripts/setup.py"
+# "release:plan" = "python scripts/plan.py"
+# "build:release" = "python scripts/build.py"
+# "release:package" = "python scripts/package.py"
+# "release:verify" = "python scripts/verify_package.py"

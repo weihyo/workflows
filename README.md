@@ -2,7 +2,61 @@
 
 Shared read-only GitHub Actions reusable workflows for `weihyo` repositories.
 
-## Available workflows
+## Mise workflows
+
+[**Mise CI**](.github/workflows/mise-ci.yml) and [**Mise Release**](.github/workflows/mise-release.yml) run the same named tasks across projects. A new toolchain only changes the caller. Both workflows use GitHub-hosted runners, read-only contents and no secrets. The older [Rust CI](#rust-ci-rust-ciyml) and [Rust Build](#rust-build-rust-buildyml) entry points retain their v2 semantics.
+
+### Adopt the task contract
+
+1. Copy [the task template](templates/mise.toml) to the project or extend its existing mise configuration. Define tool versions and native commands there. The [Rust](tests/fixtures/rust-default/mise.toml), [Python](tests/fixtures/mise-python/mise.toml) and [Node](tests/fixtures/mise-node/mise.toml) fixtures show three implementations of the same interface.
+2. Copy [ci.yml](templates/ci.yml) into `.github/workflows/`. Replace `REVIEWED_SHA` in caller templates with the **same reviewed provider commit** containing both workflows. Do not assume a published major already contains these files. Preserve the top-level `CI` job for branch protection and release evidence. Add any project-specific jobs to its dependencies and check their results.
+3. On a clean runner, compare actual jobs, test suites, flags and platform coverage with the existing pipeline. Switch hooks and developer instructions before removing Makefiles and the `scripts/ci.sh` dispatcher. Removing that script while still calling Rust CI silently selects the default Cargo commands.
+
+Both workflows pin mise and use the checked-out project's configuration. The installer uses locked installation when a project lockfile is present. Include all target platforms in the lock. Keep complex operations in focused scripts or file tasks. Expose native build commands for contributors who prefer them.
+
+| Task | Contract |
+| --- | --- |
+| `setup` | Optional. Prepare system packages and project dependencies on the current runner. |
+| `check` | Required. Read-only quality checks, for example `fmt:check`, `lint` and `doc`. Keep auto-fixes and tests separate. |
+| `test` | Required. Run suites and feature combinations applicable to the current platform. |
+| `verify` | Required local entry point. Run `check` then `test` once each, using ordered mise steps. |
+| `dev`, `build`, `fmt`, `clean`, `test:integration`, `bench` | Optional project commands. |
+
+Run `mise install` (or `mise install --locked`), then `mise run verify` in the project directory. Reproduce an individual CI failure with e.g. `mise run --no-global --force test`. CI runs `check` and `test` separately for useful logs. A missing or failing required task fails the job. Neither global tasks nor a built-in language fallback can satisfy the contract.
+
+### Mise CI inputs
+
+| Input | Default | Meaning |
+| --- | --- | --- |
+| `working-directory` | `.` | Project directory inside the checkout. |
+| `platforms` | `["linux","macos","windows"]` | JSON array. Linux runs first. Full plans then fan out to the other requested platforms. |
+| `setup`, `lint-actions` | `false` | Request project setup on every runner or one separate Actions lint job. |
+| `full-paths` | Empty | Extra exact repository-relative file paths, one per line. Include native locks, version files and custom task sources. |
+| `cache-paths`, `cache-inputs` | Empty | Opt in with both lists. Give checkout-relative cache directories and existing input files, one per line, without globs or traversal. |
+| `timeout-minutes` | `30` | Limit per platform. |
+
+Mise CI calls CI Scope with `mise: true`. This replaces the legacy lockfile list with mise configuration, locks, task directories, `full-paths` and `cache-inputs`. These win over fast-path allowlists on PRs and main pushes. The workflow returns `plan`. Cache keys include the OS, architecture, project location, mise files and caller-supplied paths and input digests. Only successful main pushes save a cache. Release builds use no project cache.
+
+### Mise Release inputs and outputs
+
+Use [release.yml](templates/release.yml) for tags. Its separate [Release Verify](#release-verify-release-verifyyml) job requires `actions: read` and proves the exact Git tree passed the named gate and required OS families. Align `required-os` with the CI platforms. For a **read-only rehearsal**, call Mise Release directly as in [the self-tests](.github/workflows/test.yml). Artifact assembly alone provides no authorization to publish.
+
+Pass a required string `version` (the template passes the full tag), optional `working-directory`, `setup`, `timeout-minutes` (45 per target) and `artifact-name` (default `release-assets`, unique per call in a run). Project tasks must validate the version against the project. All tasks receive `RELEASE_VERSION` and `RELEASE_REVISION` (the checked-out event SHA).
+
+1. `release:plan` writes a JSON array to the file named by `RELEASE_PLAN` on Linux. Each row contains exactly a supported hosted `runner` and a unique case-insensitive `target` ID. For example, `[{"runner":"ubuntu-latest","target":"cli-x64"},{"runner":"macos-latest","target":"desktop-arm64"}]`. The workflow validates the matrix before scheduling any targets.
+2. Each fresh target runner receives `RELEASE_TARGET` and an empty absolute `RELEASE_DIR`. Run `build:release` once, then `release:package` to write final files there, then `release:verify` to check those files. Do not chain another build from the packaging or verification tasks. Archive files that need executable permissions. Hidden files and symlinks are rejected.
+3. The workflow records relative paths and SHA-256 digests, transfers target artifacts, and recomputes all digests in a clean job without checking out or running the project. Missing targets, changed contents and extra files fail collection.
+4. A trusted job can download the bundle by `artifact-id`. Check `manifest.json` against the `manifest-sha256` output, verify its revision and version, and check every listed file before signing or publishing those exact bytes. Keep OIDC, publishing permissions and credentials in the caller. The manifest has this shape.
+
+```json
+{
+  "revision": "<event SHA>",
+  "version": "v1.0.0",
+  "artifacts": [{"path": "cli-x64/example.zip", "sha256": "<hex digest>"}]
+}
+```
+
+## Existing workflows
 
 ### Actions Lint (`actions-lint.yml`)
 
@@ -22,7 +76,7 @@ For Rust CI, enable `lint-actions` instead of adding a second job. Check existin
 
 Use [CI Scope](.github/workflows/ci-scope.yml) as the single decision point for execution plans (`fast` vs `full`) and centralized GitHub-hosted runner labels (`linux-runner`, `macos-runner`, `windows-runner`, `cross-os`). It requires only `contents: read` and no secrets.
 
-#### Classification rules (fail-closed)
+#### Default v2 classification rules (fail-closed)
 
 - `pull_request`: selects `fast` (`pr-light`) only when a nonempty diff against the unique merge base touches ordinary non-executable (`100644`) files matching the built-in non-platform allowlist (`.agents/`, `skills-lock.json`, `.github/ISSUE_TEMPLATE/`, `.github/PULL_REQUEST_TEMPLATE.md`, `.github/arbitre.yaml`, `.github/main-branch-protection.json`, `.github/CODEOWNERS`, `.github/FUNDING.yml`, `.github/SECURITY.md`, root `README.md`, `CHANGELOG.md`, `AGENTS.md`, `CONTRIBUTING*.md`, `LICENSE*`, `THIRD_PARTY_NOTICES.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `docs/**/*.md`, `hk.pkl`, `.gitignore`) or optional `extra-fast-paths` (exact repository-relative `.md` paths, one per line). Deletions are allowed only inside `.agents/`, `skills-lock.json`, and `.github/ISSUE_TEMPLATE/`. Symlinks, submodules, executable mode changes, cross-path renames, `.gitattributes`, `.github/workflows/**`, scripts, build manifests, and non-Markdown files under `docs/` always select `full`.
 - `push` to `refs/heads/main`: selects `fast` (`main-fast`) unless the `before..after` diff touches a lockfile or toolchain file (`Cargo.lock`, `rust-toolchain.toml`, `build.zig.zon`, `package-lock.json`, `uv.lock`) or lineage cannot be verified, in which case it selects `full` (`main-lockfile`) to refresh default-branch caches.

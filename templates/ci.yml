@@ -1,0 +1,41 @@
+# Copy to .github/workflows/ci.yml and replace REVIEWED_SHA with the tested provider commit.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "17 19 * * 0"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  checks:
+    uses: weihyo/workflows/.github/workflows/mise-ci.yml@REVIEWED_SHA
+    with:
+      platforms: '["linux","macos","windows"]'
+      lint-actions: true
+      # setup: true
+      # full-paths: |
+      #   path/to/native.lock
+
+  # A top-level job keeps the exact check name used by rulesets and release-verify.
+  gate:
+    name: CI
+    needs: checks
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every planned check
+        shell: bash
+        env:
+          RESULT: ${{ needs.checks.result }}
+        run: '[[ "$RESULT" == success ]]'
