@@ -206,12 +206,18 @@ jobs:
               bundle = temp / "bundle"
               bundle.mkdir()
               prefix = os.environ["BUNDLE"] + "-stage-"
-              if {p.name for p in incoming.iterdir()} != {prefix + t["target"] for t in planned}:
+              # download-artifact extracts a single match directly into the destination,
+              # even for a pattern with merge-multiple disabled.
+              entries = {p.name for p in incoming.iterdir()}
+              targets = [row["target"] for row in planned]
+              flat = len(targets) == 1 and entries == {"files", "manifest.json"}
+              if not flat and entries != {prefix + target for target in targets}:
                   raise ValueError("Downloaded target set differs from the plan")
               files = []
-              for row in planned:
-                  target = row["target"]
-                  stage = incoming / (prefix + target)
+              for target in targets:
+                  stage = incoming if flat else incoming / (prefix + target)
+                  if {p.name for p in stage.iterdir()} != {"files", "manifest.json"}:
+                      raise ValueError(f"Unexpected entries in stage for {target}")
                   directory = stage / "files"
                   received = inventory(directory, target)
                   expected = json.loads((stage / "manifest.json").read_text(encoding="utf-8"))
