@@ -38,6 +38,17 @@ jobs:
           python3 tests/test_ci_scope.py "$RUNNER_TEMP/classify.py"
           python3 tests/test_release_verify.py "$RUNNER_TEMP/release_verify.py" "$RUNNER_TEMP/classify.py"
 
+      - name: Install mise for the contract tests
+        uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
+        with:
+          version: "2027.1.0"
+          add_shims_to_path: false
+          install: false
+          cache: false
+
+      - name: Exercise mise contracts and failure paths
+        run: python3 tests/test_mise.py
+
       - name: Lint fixture shell scripts
         shell: bash
         run: |
@@ -108,10 +119,38 @@ jobs:
             test -s binaries/aarch64-apple-darwin/fixture-default
           fi
 
+  mise-ci:
+    # Start after the legacy matrix to keep macOS concurrency bounded.
+    needs: [lint, rust-build]
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        fixture: [rust-default, mise-python, mise-node]
+    uses: ./.github/workflows/mise-ci.yml
+    with:
+      working-directory: tests/fixtures/${{ matrix.fixture }}
+      setup: true
+      cache-paths: tests/fixtures/${{ matrix.fixture }}/target
+      cache-inputs: tests/fixtures/${{ matrix.fixture }}/mise.toml
+
+  mise-release:
+    needs: lint
+    strategy:
+      fail-fast: false
+      matrix:
+        fixture: [rust-default, mise-python, mise-node]
+    uses: ./.github/workflows/mise-release.yml
+    with:
+      working-directory: tests/fixtures/${{ matrix.fixture }}
+      artifact-name: rehearsal-${{ matrix.fixture }}
+      version: "0.1.0"
+      setup: true
+
   gate:
     name: CI
     if: always()
-    needs: [scope, lint, rust-default, rust-script, rust-build, verify-artifacts]
+    needs: [scope, lint, rust-default, rust-script, rust-build, verify-artifacts, mise-ci, mise-release]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -125,6 +164,8 @@ jobs:
           RUST_DEFAULT_RESULT: ${{ needs.rust-default.result }}
           RUST_SCRIPT_RESULT: ${{ needs.rust-script.result }}
           RUST_BUILD_RESULT: ${{ needs.rust-build.result }}
+          MISE_CI_RESULT: ${{ needs.mise-ci.result }}
+          MISE_RELEASE_RESULT: ${{ needs.mise-release.result }}
           VERIFY_ARTIFACTS_RESULT: ${{ needs.verify-artifacts.result }}
         run: |
           set -euo pipefail
@@ -139,6 +180,8 @@ jobs:
             "rust-default:${RUST_DEFAULT_RESULT}" \
             "rust-script:${RUST_SCRIPT_RESULT}" \
             "rust-build:${RUST_BUILD_RESULT}" \
+            "mise-ci:${MISE_CI_RESULT}" \
+            "mise-release:${MISE_RELEASE_RESULT}" \
             "verify-artifacts:${VERIFY_ARTIFACTS_RESULT}"; do
             if [[ "${check#*:}" != success ]]; then
               echo "Upstream job ${check%%:*} finished with '${check#*:}'." >&2

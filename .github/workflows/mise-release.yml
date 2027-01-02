@@ -1,0 +1,262 @@
+name: Mise Release
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Project version passed verbatim to release tasks
+        type: string
+        required: true
+      working-directory:
+        description: Project directory relative to the checkout
+        type: string
+        default: "."
+      artifact-name:
+        description: Unique name for the verified bundle within this workflow run
+        type: string
+        default: release-assets
+      setup:
+        description: Run setup before planning and before each build
+        type: boolean
+        default: false
+      timeout-minutes:
+        description: Time limit for each target
+        type: number
+        default: 45
+    outputs:
+      artifact-id:
+        description: Immutable artifact ID for the verified bundle
+        value: ${{ jobs.collect.outputs.artifact-id }}
+      manifest-sha256:
+        description: SHA-256 of the bundle's manifest.json
+        value: ${{ jobs.collect.outputs.manifest-sha256 }}
+
+# Only assembles artifacts. The caller gates production with release-verify.yml.
+permissions:
+  contents: read
+
+env:
+  RELEASE_VERSION: ${{ inputs.version }}
+  RELEASE_REVISION: ${{ github.sha }}
+  BUNDLE: ${{ inputs.artifact-name }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      targets: ${{ steps.validate.outputs.targets }}
+    steps:
+      - &checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+
+      - &prepare
+        name: Prepare isolated project environment
+        shell: python -I {0}
+        env:
+          PROJECT: ${{ inputs.working-directory }}
+        run: |
+          import os
+          import re
+          from pathlib import Path
+
+          root = Path.cwd().resolve()
+          (root / os.environ["PROJECT"]).resolve(strict=True).relative_to(root)
+          if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", os.environ["BUNDLE"]):
+              raise ValueError("Expected a portable artifact name")
+          version = os.environ["RELEASE_VERSION"]
+          if not version.strip() or not version.isprintable():
+              raise ValueError("Expected a nonempty printable version")
+          temp = Path(os.environ["RUNNER_TEMP"])
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as out:
+              print(f"MISE_CONFIG_DIR={temp / 'mise-config'}", file=out)
+              print(f"RELEASE_PLAN={temp / 'plan.json'}", file=out)
+              print(f"RELEASE_DIR={temp / 'package'}", file=out)
+          (temp / "package").mkdir()
+
+      - &install
+        name: Install mise and project tools
+        uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
+        with:
+          version: "2027.1.0"
+          add_shims_to_path: false
+          working_directory: ${{ inputs.working-directory }}
+          cache: false
+
+      - &setup
+        name: Setup
+        if: inputs.setup
+        working-directory: ${{ inputs.working-directory }}
+        shell: bash
+        run: mise run --no-global --force setup
+
+      - name: Plan release
+        working-directory: ${{ inputs.working-directory }}
+        shell: bash
+        run: mise run --no-global --force release:plan
+
+      - name: Validate runner labels and unique opaque target IDs
+        id: validate
+        shell: python -I {0}
+        run: |
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          targets = json.loads(Path(os.environ["RELEASE_PLAN"]).read_text(encoding="utf-8"))
+          if not isinstance(targets, list) or not 1 <= len(targets) <= 256:
+              raise ValueError("Expected 1 to 256 release targets")
+          # Project output must never select arbitrary runner groups or self-hosted labels.
+          runners = {
+              "ubuntu-latest", "ubuntu-24.04", "ubuntu-24.04-arm",
+              "macos-latest", "macos-15", "macos-26",
+              "windows-latest", "windows-2025",
+          }
+          seen = set()
+          for row in targets:
+              if not isinstance(row, dict) or set(row) != {"runner", "target"} or row["runner"] not in runners:
+                  raise ValueError("Expected runner and target with a supported GitHub-hosted runner")
+              target = row["target"]
+              if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", target)
+                      or target.endswith(".") or target.lower() in seen | {"manifest.json"}):
+                  raise ValueError(f"Invalid or duplicate release target: {target!r}")
+              seen.add(target.lower())
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              print("targets=" + json.dumps(targets), file=out)
+
+  build:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.targets) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    env:
+      RELEASE_TARGET: ${{ matrix.target }}
+    steps:
+      - *checkout
+      - *prepare
+      - *install
+      - *setup
+
+      - name: Build once
+        working-directory: ${{ inputs.working-directory }}
+        shell: bash
+        run: mise run --no-global --force build:release
+
+      - name: Package
+        working-directory: ${{ inputs.working-directory }}
+        shell: bash
+        run: mise run --no-global --force release:package
+
+      - name: Verify the packaged files on their build platform
+        working-directory: ${{ inputs.working-directory }}
+        shell: bash
+        run: mise run --no-global --force release:verify
+
+      - name: Record the verified files and their digests
+        shell: python -I {0}
+        run: &manifest |
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          def inventory(directory, target):
+              files = []
+              for path in sorted(directory.rglob("*"), key=lambda p: p.relative_to(directory).as_posix()):
+                  relative = path.relative_to(directory)
+                  if path.is_symlink() or any(p.startswith(".") for p in relative.parts):
+                      raise ValueError(f"Unsafe or hidden entry: {relative}")
+                  if path.is_dir():
+                      continue
+                  if not path.is_file() or "\\" in relative.as_posix():
+                      raise ValueError(f"Invalid artifact: {relative}")
+                  with path.open("rb") as stream:
+                      digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                  files.append({"path": f"{target}/{relative.as_posix()}", "sha256": digest})
+              if not files:
+                  raise ValueError(f"No artifacts for {target}")
+              return files
+
+          def manifest(files):
+              return {"revision": os.environ["RELEASE_REVISION"],
+                      "version": os.environ["RELEASE_VERSION"], "artifacts": files}
+
+          # Use the same inventory algorithm before and after artifact transport.
+          temp = Path(os.environ["RUNNER_TEMP"])
+          if "PLANNED_TARGETS" not in os.environ:
+              target = os.environ["RELEASE_TARGET"]
+              directory = temp / "package"
+              if directory.is_symlink():
+                  raise ValueError("Package directory must not be a symbolic link")
+              data = manifest(inventory(directory, target))
+              stage = temp / "stage"
+              stage.mkdir()
+              directory.rename(stage / "files")
+              (stage / "manifest.json").write_text(json.dumps(data), encoding="utf-8")
+          else:
+              planned = json.loads(os.environ["PLANNED_TARGETS"])
+              incoming = temp / "incoming"
+              bundle = temp / "bundle"
+              bundle.mkdir()
+              prefix = os.environ["BUNDLE"] + "-stage-"
+              if {p.name for p in incoming.iterdir()} != {prefix + t["target"] for t in planned}:
+                  raise ValueError("Downloaded target set differs from the plan")
+              files = []
+              for row in planned:
+                  target = row["target"]
+                  stage = incoming / (prefix + target)
+                  directory = stage / "files"
+                  received = inventory(directory, target)
+                  expected = json.loads((stage / "manifest.json").read_text(encoding="utf-8"))
+                  if expected != manifest(received):
+                      raise ValueError(f"Manifest mismatch after download for {target}")
+                  directory.rename(bundle / target)
+                  files.extend(received)
+              data = (json.dumps(manifest(files), indent=2) + "\n").encode()
+              (bundle / "manifest.json").write_bytes(data)
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+                  print("sha256=" + hashlib.sha256(data).hexdigest(), file=out)
+
+      - name: Upload verified target
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.artifact-name }}-stage-${{ matrix.target }}
+          path: ${{ runner.temp }}/stage
+          if-no-files-found: error
+          retention-days: 1
+
+  collect:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      manifest-sha256: ${{ steps.verify.outputs.sha256 }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: ${{ inputs.artifact-name }}-stage-*
+          path: ${{ runner.temp }}/incoming
+          merge-multiple: false
+
+      - name: Require every planned file and digest without running project code
+        id: verify
+        shell: python -I {0}
+        env:
+          PLANNED_TARGETS: ${{ needs.plan.outputs.targets }}
+        run: *manifest
+
+      - name: Upload the final bundle
+        id: upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ runner.temp }}/bundle
+          if-no-files-found: error

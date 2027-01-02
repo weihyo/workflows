@@ -1,0 +1,209 @@
+name: Mise CI
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: Project directory relative to the checkout
+        type: string
+        default: "."
+      platforms:
+        description: JSON array including linux and optionally macos and windows
+        type: string
+        default: '["linux","macos","windows"]'
+      setup:
+        description: Run the project setup task before checks on every runner
+        type: boolean
+        default: false
+      lint-actions:
+        description: Lint workflows once at the repository root
+        type: boolean
+        default: false
+      full-paths:
+        description: Extra repository-relative files requiring full coverage, one per line
+        type: string
+        default: ""
+      cache-paths:
+        description: Project cache directories relative to the checkout, one per line
+        type: string
+        default: ""
+      cache-inputs:
+        description: Exact tracked files for cache invalidation and full coverage, one per line
+        type: string
+        default: ""
+      timeout-minutes:
+        description: Time limit per platform
+        type: number
+        default: 30
+    outputs:
+      plan:
+        description: Selected fast or full plan
+        value: ${{ jobs.scope.outputs.plan }}
+
+permissions:
+  contents: read
+
+jobs:
+  scope:
+    uses: ./.github/workflows/ci-scope.yml
+    with:
+      mise: true
+      full-paths: |
+        ${{ inputs.full-paths }}
+        ${{ inputs.cache-inputs }}
+
+  actions-lint:
+    if: inputs.lint-actions
+    uses: ./.github/workflows/actions-lint.yml
+
+  linux:
+    needs: scope
+    runs-on: ${{ needs.scope.outputs.linux-runner }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    outputs:
+      cross: ${{ steps.prepare.outputs.cross }}
+    steps: &checks
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Validate inputs and select hosted runners
+        id: prepare
+        shell: python -I {0}
+        env:
+          PROJECT: ${{ inputs.working-directory }}
+          PLATFORMS: ${{ inputs.platforms }}
+          MACOS: ${{ needs.scope.outputs.macos-runner }}
+          WINDOWS: ${{ needs.scope.outputs.windows-runner }}
+          CACHE_PATHS: ${{ inputs.cache-paths }}
+          CACHE_INPUTS: ${{ inputs.cache-inputs }}
+        run: |
+          import hashlib
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          root = Path.cwd().resolve()
+          project = (root / os.environ["PROJECT"]).resolve(strict=True)
+          project.relative_to(root)
+          platforms = json.loads(os.environ["PLATFORMS"])
+          if (not isinstance(platforms, list) or "linux" not in platforms
+                  or len(platforms) != len(set(platforms))
+                  or set(platforms) - {"linux", "macos", "windows"}):
+              raise ValueError("platforms must include linux and optionally macos and windows")
+          cross = [os.environ[p.upper()] for p in platforms if p != "linux"]
+
+          paths = os.environ["CACHE_PATHS"].splitlines()
+          files = os.environ["CACHE_INPUTS"].splitlines()
+          if bool(paths) != bool(files):
+              raise ValueError("cache-paths and cache-inputs must be provided together")
+          digest = hashlib.sha256(project.relative_to(root).as_posix().encode())
+          for item in paths + files:
+              if (not re.fullmatch(r"[\w./-]+", item)
+                      or any(part in ("", ".", "..", ".git") for part in item.split("/"))):
+                  raise ValueError(f"Invalid cache path: {item!r}")
+              (root / item).resolve().relative_to(root)
+              digest.update(b"\0" + item.encode())
+          for item in files:
+              digest.update(hashlib.sha256((root / item).read_bytes()).digest())
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              print("MISE_CONFIG_DIR=" + str(Path(os.environ["RUNNER_TEMP"]) / "mise-config"), file=env)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              print("cross=" + json.dumps(cross), file=out)
+              print("key=" + digest.hexdigest(), file=out)
+
+      - name: Restore project cache
+        if: inputs.cache-paths != ''
+        id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ inputs.cache-paths }}
+          key: mise-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.prepare.outputs.key }}-${{ hashFiles('**/mise*.toml', '**/.mise*.toml', '**/mise*.lock', '**/.mise*.lock', '**/mise-tasks/**', '**/.mise-tasks/**', '**/.mise/**', '**/mise/**', '**/.tool-versions') }}
+
+      - name: Install mise and project tools
+        uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
+        with:
+          version: "2027.1.0"
+          add_shims_to_path: false
+          working_directory: ${{ inputs.working-directory }}
+          cache: false
+
+      - name: Require the project task contract
+        working-directory: ${{ inputs.working-directory }}
+        shell: bash
+        env:
+          SETUP: ${{ inputs.setup }}
+        run: |
+          set -euo pipefail
+          tasks=$(mise tasks ls --no-global --name-only)
+          required=(check test verify)
+          if [[ "$SETUP" == true ]]; then required+=(setup); fi
+          for task in "${required[@]}"; do
+            if ! grep -Fxq "$task" <<< "$tasks"; then
+              echo "::error::Missing project task $task"
+              exit 1
+            fi
+          done
+
+      - name: Setup
+        if: inputs.setup
+        working-directory: ${{ inputs.working-directory }}
+        shell: bash
+        run: mise run --no-global --force setup
+
+      - name: Check
+        working-directory: ${{ inputs.working-directory }}
+        shell: bash
+        run: mise run --no-global --force check
+
+      - name: Test
+        working-directory: ${{ inputs.working-directory }}
+        shell: bash
+        run: mise run --no-global --force test
+
+      - name: Save project cache on main
+        if: inputs.cache-paths != '' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ inputs.cache-paths }}
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  cross:
+    needs: [scope, linux]
+    if: needs.scope.outputs.plan == 'full' && needs.linux.outputs.cross != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.linux.outputs.cross) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    steps: *checks
+
+  gate:
+    name: Require planned jobs
+    if: always()
+    needs: [scope, linux, cross, actions-lint]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail on any missing or failed required job
+        shell: bash
+        env:
+          PLAN: ${{ needs.scope.outputs.plan }}
+          SCOPE: ${{ needs.scope.result }}
+          LINUX: ${{ needs.linux.result }}
+          CROSS: ${{ needs.cross.result }}
+          RUNNERS: ${{ needs.linux.outputs.cross }}
+          LINT: ${{ needs.actions-lint.result }}
+          REQUIRE_LINT: ${{ inputs.lint-actions }}
+        run: |
+          set -euo pipefail
+          [[ "$SCOPE" == success && "$LINUX" == success && -n "$RUNNERS" ]]
+          [[ "$PLAN" == full || ( "$PLAN" == fast && ( "$GITHUB_EVENT_NAME" == pull_request || ( "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ) ) ) ]]
+          if [[ "$REQUIRE_LINT" == true ]]; then [[ "$LINT" == success ]]; fi
+          if [[ "$PLAN" == full && "$RUNNERS" != '[]' ]]; then
+            [[ "$CROSS" == success ]]
+          else
+            [[ "$CROSS" == skipped ]]
+          fi

@@ -1,0 +1,11 @@
+# rustup reads the fixture's pinned rust-toolchain.toml.
+[tasks]
+setup = "rustup show active-toolchain"
+check = { run = ["cargo fmt --all -- --check", "cargo clippy --locked --all-targets -- -D warnings"] }
+test = "cargo test --locked"
+verify = { run = [{ task = "check" }, { task = "test" }] }
+
+"release:plan" = "python ../release_plan.py"
+"build:release" = "cargo build --release --locked"
+"release:package" = "python ../package.py target/release/fixture-default"
+"release:verify" = "python ../verify_package.py fixture-default"
