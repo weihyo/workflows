@@ -191,10 +191,9 @@ jobs:
               return list(zip(fields[::2], fields[1::2], strict=True))
 
 
-          def classify() -> tuple[str, str]:
+          def classify(*, mise: bool) -> tuple[str, str]:
               event = os.environ["GITHUB_EVENT_NAME"]
               extra = parse_extra_paths(os.environ.get("EXTRA_FAST_PATHS", ""))
-              mise = os.environ.get("SCOPE_MISE") == "true"
               full_paths = parse_full_paths(os.environ.get("FULL_PATHS", ""))
 
               def requires_full(path: bytes) -> bool:
@@ -278,7 +277,15 @@ jobs:
               return "full", "default-full"
 
 
-          plan, reason = classify()
+          mise = os.environ.get("SCOPE_MISE") == "true"
+          try:
+              plan, reason = classify(mise=mise)
+          except subprocess.CalledProcessError:
+              # Older callers expect Git errors to fail classification.
+              if not mise:
+                  raise
+              print("::warning::Cannot determine changed paths from Git history. Running full CI.")
+              plan, reason = "full", "git-unavailable"
           cross_os = json.dumps([MACOS_RUNNER, WINDOWS_RUNNER])
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:

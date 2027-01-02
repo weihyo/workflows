@@ -37,6 +37,8 @@ Run `mise install` (or `mise install --locked`), then `mise run verify` in the p
 
 Mise CI calls CI Scope with `mise: true`. This replaces the legacy lockfile list with mise configuration, locks, task directories, `full-paths` and `cache-inputs`. These win over fast-path allowlists on PRs and main pushes. The workflow returns `plan`. Cache keys include the OS, architecture, project location, mise files and caller-supplied paths and input digests. Only successful main pushes save a cache. Release builds use no project cache.
 
+If Git cannot find a PR commit or read the diff, Mise CI runs the full plan (`git-unavailable`). Invalid path inputs still fail classification. Callers that omit `mise: true` keep the v2 error handling.
+
 ### Mise Release inputs and outputs
 
 Use [release.yml](templates/release.yml) for tags. Its separate [Release Verify](#release-verify-release-verifyyml) job requires `actions: read` and proves the exact Git tree passed the named gate and required OS families. Align `required-os` with the CI platforms. For a **read-only rehearsal**, call Mise Release directly as in [the self-tests](.github/workflows/test.yml). Artifact assembly alone provides no authorization to publish.

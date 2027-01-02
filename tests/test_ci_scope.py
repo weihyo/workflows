@@ -72,6 +72,7 @@ class ScopeTest(unittest.TestCase):
                 cwd=self.repo,
                 env=env,
                 check=True,
+                stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
             )
             pairs: dict[str, str] = {}
@@ -248,6 +249,31 @@ class ScopeTest(unittest.TestCase):
         result = self.main_push(head, **opts)
         self.assertEqual(result["plan"], "full")
         self.assertEqual(result["reason"], "main-input")
+
+    def test_mise_uses_full_when_a_pr_commit_is_unavailable(self):
+        missing = "f" * 40
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.classify(missing)
+        result = self.classify(missing, mise=True)
+        self.assertEqual(result["plan"], "full")
+        self.assertEqual(result["reason"], "git-unavailable")
+        self.assertEqual(json.loads(result["cross-os"]), ["macos-latest", "windows-latest"])
+
+    def test_mise_uses_full_when_git_cannot_read_the_diff(self):
+        # The commit and its parent are visible to merge-base, but its tree is absent.
+        self.write("README.md", "Updated\n")
+        commit = self.git("cat-file", "commit", self.commit())
+        _, body = commit.split("\n", 1)
+        path = self.write("commit", "tree " + "f" * 40 + "\n" + body + "\n")
+        head = self.git("hash-object", "-w", "-t", "commit", str(path))
+        self.assertEqual(self.git("merge-base", self.base, head), self.base)
+        for classify in (self.classify, self.main_push):
+            with self.subTest(event=classify.__name__):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    classify(head)
+                result = classify(head, mise=True)
+                self.assertEqual(result["plan"], "full")
+                self.assertEqual(result["reason"], "git-unavailable")
 
     def test_mise_inputs_require_full_even_in_nested_projects(self):
         for path in (
