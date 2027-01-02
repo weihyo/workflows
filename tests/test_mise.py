@@ -126,6 +126,23 @@ class WorkflowTest(unittest.TestCase):
         rows = [{"target": t, "runner": "ubuntu-latest"} for t in ("first", "second")]
         self.execute(script(RELEASE["collect"], "verify"), valid=valid, PLANNED_TARGETS=json.dumps(rows))
 
+    def test_single_download_is_flat_and_still_checked(self):
+        stage = self.stage("first")
+        for item in list(stage.iterdir()):
+            item.rename(stage.parent / item.name)
+        stage.rmdir()
+        # One downloaded match cannot satisfy a plan with two targets.
+        self.collect(False)
+        (self.root / "bundle").rmdir()
+        planned = json.dumps([{"target": "first", "runner": "ubuntu-latest"}])
+        path = self.root / "incoming" / "files" / "data.bin"
+        path.write_bytes(b"changed")
+        self.execute(script(RELEASE["collect"], "verify"), valid=False, PLANNED_TARGETS=planned)
+        (self.root / "bundle").rmdir()
+        path.write_bytes(b"first")
+        self.execute(script(RELEASE["collect"], "verify"), PLANNED_TARGETS=planned)
+        self.assertEqual((self.root / "bundle" / "first" / "data.bin").read_bytes(), b"first")
+
     def test_bundle_preserves_bytes_and_relative_paths(self):
         for name in ("first", "second"):
             self.stage(name)
